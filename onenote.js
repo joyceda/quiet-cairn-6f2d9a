@@ -1,6 +1,6 @@
 /**
  * ELN Light Office - Search, Viewer handoff, and scientific import controller
- * Version: 0.7.6.3
+ * Version: 0.7.6.5
  * Created: 2026-08-01
  *
  * Uses Chrome external messaging with the page-independent extension service
@@ -29,10 +29,35 @@ let filteredAssets = [];
 let currentPage = 1;
 const RESULTS_PER_PAGE = 12;
 const VISUAL_SEARCH_TERMS = "png,jpg,jpeg,gif,webp,bmp,svg,tif,tiff,pdf";
+const SNAPSHOT_FOLDER_NAME = "Analytical Data Viewer : Trace captures";
+const MAX_SNAPSHOT_FOLDERS = 4;
 let importedEnvelope = null;
+let selectedTraceBranchIndex = -1;
+let snapshotFolderCache = null;
 let lastExcelTraceInsertion = null;
 let toastTimer = null;
 let writeConfirmationResolver = null;
+
+const EXPORT_REMOVED_ACCESS_CONTEXT_KEY = /^(?:sharedwith.*|permissions?|permissionid|acl|access(?:role|right|rights|level)?|owner(?:pid|id|role|email|user|username)?|createdby.*|modifiedby.*|uploadedby.*|collaborators?|tenant(?:id)?|user(?:name|id|email)|email)$/i;
+const EXPORT_EMAIL_ADDRESS = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i;
+
+// Defence in depth: sanitize the scientific envelope again in the task pane so
+// an older extension response cannot place access-sharing PII into Office or a
+// downloaded JSON dataset.
+function sanitizeScientificDataset(value, depth = 0, seen = new WeakSet()) {
+  if (depth > 100) return "[depth-limit]";
+  if (typeof value === "string" && EXPORT_EMAIL_ADDRESS.test(value)) return "[personal-data-redacted]";
+  if (value === null || typeof value !== "object") return value;
+  if (seen.has(value)) return "[circular]";
+  seen.add(value);
+  if (Array.isArray(value)) return value.map((item) => sanitizeScientificDataset(item, depth + 1, seen));
+  const output = {};
+  for (const [key, child] of Object.entries(value)) {
+    if (EXPORT_REMOVED_ACCESS_CONTEXT_KEY.test(key)) continue;
+    output[key] = sanitizeScientificDataset(child, depth + 1, seen);
+  }
+  return output;
+}
 
 function showToast(message) {
   toast.textContent = message;
@@ -302,6 +327,18 @@ function button(label, handler, secondary = false) {
   return element;
 }
 
+function appendFileDetailsAction(card, actions) {
+  const details = card.querySelector(".metadata-popover");
+  const detailsButton = button("File details", () => {
+    const willOpen = details.hidden;
+    details.hidden = !willOpen;
+    detailsButton.setAttribute("aria-expanded", String(willOpen));
+    detailsButton.textContent = willOpen ? "Hide details" : "File details";
+  }, true);
+  detailsButton.setAttribute("aria-expanded", "false");
+  actions.append(detailsButton);
+}
+
 async function loadImageAsset(asset, card, actionContainer, trigger) {
   trigger.disabled = true;
   try {
@@ -385,17 +422,17 @@ async function uploadNewAssetVersion(asset, trigger) {
   picker.click();
 }
 
-function drawTracePreview(series) {
+function drawTracePreview(series, validated = true) {
   const canvas = document.getElementById("trace-preview");
   const context = canvas.getContext("2d");
   context.clearRect(0, 0, canvas.width, canvas.height);
   const sampled = Model.downsamplePairedSeries(series.x?.values, series.y?.values, 2000);
   const x = sampled.x;
   const y = sampled.y;
-  if (x.length < 2 || x.length !== y.length) {
+  if (!validated || x.length < 2 || x.length !== y.length) {
     context.fillStyle = "#606872";
     context.font = "16px Segoe UI";
-    context.fillText("No plottable paired XY arrays were found.", 30, 180);
+    context.fillText("Select a trace with a validated X/Y pair.", 30, 180);
     return;
   }
   const margin = { top: 22, right: 18, bottom: 32, left: 48 };
@@ -418,20 +455,141 @@ function drawTracePreview(series) {
   context.stroke();
 }
 
+function arraysAreEquivalent(left, right) {
+  if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+  if (left.length === 0) return true;
+  const sampleCount = Math.min(25, left.length);
+  for (let sample = 0; sample < sampleCount; sample += 1) {
+    const index = sampleCount === 1 ? 0 : Math.round((sample * (left.length - 1)) / (sampleCount - 1));
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
+}
+
+function traceSeriesState(branch) {
+  const series = Model.primarySeries(branch?.data);
+  const x = series.x?.values || [];
+  const y = series.y?.values || [];
+  const valid = x.length >= 2 && x.length === y.length && !arraysAreEquivalent(x, y);
+  return { series, valid, pointCount: Math.min(x.length, y.length) };
+}
+
+function selectedTraceBranch() {
+  return Model.importedBranches(importedEnvelope)[selectedTraceBranchIndex] || null;
+}
+
+function traceScientificText(branch, state) {
+  const lines = [
+    `Trace: ${branch?.label || "Unnamed trace"}`,
+    `Path: ${(branch?.path || []).join(" / ") || "Not reported"}`,
+    `Technique: ${branch?.technique || "Not reported"}`,
+    `Previewed trace data: ${state.pointCount} X/Y points`,
+    `Plot status: ${state.valid ? "valid distinct X/Y pair" : "no validated distinct X/Y pair"}`,
+    "",
+    "Trace metadata"
+  ];
+  const metadataRows = Model.flattenMetadata(branch?.metadata).slice(0, 300);
+  if (metadataRows.length === 0) lines.push("No trace metadata returned.");
+  else metadataRows.forEach((entry) => lines.push(`${entry.path.replace(/^metadata\./, "")}: ${displayValue(entry.value)}`));
+  if (Model.flattenMetadata(branch?.metadata).length > metadataRows.length) lines.push("…additional metadata retained in the JSON dataset export");
+  return lines.join("\n");
+}
+
+function selectTraceBranch(index) {
+  const branches = Model.importedBranches(importedEnvelope);
+  const branch = branches[index];
+  if (!branch) return;
+  selectedTraceBranchIndex = index;
+  const state = traceSeriesState(branch);
+  importedEnvelope.selectedTrace = {
+    name: branch.label || `Trace ${index + 1}`,
+    technique: branch.technique || null,
+    trace: branch.data || null,
+    parameters: branch.metadata || null,
+    parametersObserved: branch.status?.metadata === "loaded",
+    parameterAssociation: "selected-gaml-trace",
+    path: branch.path || []
+  };
+  drawTracePreview(state.series, state.valid);
+  document.getElementById("trace-text").textContent = traceScientificText(branch, state);
+  document.getElementById("insert-trace-chart").disabled = !state.valid;
+  document.getElementById("insert-trace-data").disabled = state.pointCount === 0;
+  for (const node of document.querySelectorAll("#trace-tree button[data-trace-index]")) {
+    const selected = Number(node.dataset.traceIndex) === index;
+    node.classList.toggle("selected", selected);
+    if (selected) node.setAttribute("aria-current", "true"); else node.removeAttribute("aria-current");
+  }
+  const summary = importedEnvelope.instrumentFile?.summary || {};
+  document.getElementById("trace-summary").textContent = `${summary.branchCount || 0} GAML elements · ${summary.loadedDataBranches || 0} data traces · ${summary.loadedMetadataBranches || 0} metadata records · selected trace ${index + 1} of ${branches.length} · ${state.pointCount} previewed trace-data points`;
+}
+
+function buildTraceHierarchy(branches) {
+  const root = { label: "GAML", children: new Map(), branchIndexes: [] };
+  branches.forEach((branch, branchIndex) => {
+    let node = root;
+    const path = Array.isArray(branch.path) && branch.path.length ? branch.path : [branch.label || `Trace ${branchIndex + 1}`];
+    path.forEach((label) => {
+      const key = String(label || "Unnamed element");
+      if (!node.children.has(key)) node.children.set(key, { label: key, children: new Map(), branchIndexes: [] });
+      node = node.children.get(key);
+    });
+    node.branchIndexes.push(branchIndex);
+  });
+  return root;
+}
+
+function renderTraceHierarchy(branches) {
+  const container = document.getElementById("trace-tree");
+  container.replaceChildren();
+  const hierarchy = buildTraceHierarchy(branches);
+  const renderNode = (node, depth) => {
+    const fragment = document.createDocumentFragment();
+    for (const branchIndex of node.branchIndexes) {
+      const branch = branches[branchIndex];
+      const traceButton = button(branch.label || `Trace ${branchIndex + 1}`, () => selectTraceBranch(branchIndex), true);
+      traceButton.dataset.traceIndex = String(branchIndex);
+      traceButton.setAttribute("role", "treeitem");
+      fragment.append(traceButton);
+    }
+    for (const child of node.children.values()) {
+      if (child.children.size === 0 && child.branchIndexes.length > 0) {
+        for (const branchIndex of child.branchIndexes) {
+          const branch = branches[branchIndex];
+          const traceButton = button(branch.label || child.label, () => selectTraceBranch(branchIndex), true);
+          traceButton.dataset.traceIndex = String(branchIndex);
+          traceButton.setAttribute("role", "treeitem");
+          fragment.append(traceButton);
+        }
+        continue;
+      }
+      const details = document.createElement("details");
+      details.open = depth < 3;
+      const summary = document.createElement("summary");
+      summary.textContent = child.label;
+      details.append(summary, renderNode(child, depth + 1));
+      fragment.append(details);
+    }
+    return fragment;
+  };
+  container.append(renderNode(hierarchy, 0));
+}
+
 async function importTrace(asset, trigger) {
   trigger.disabled = true;
   try {
     showToast("Loading the instrument-file skeleton and all linked data and metadata branches…");
     const response = await sendExtensionMessage({ type: "ELN_LIGHT_IMPORT_TRACE", asset });
-    importedEnvelope = response.envelope;
-    const series = Model.primarySeries(importedEnvelope.selectedTrace?.trace);
+    importedEnvelope = sanitizeScientificDataset(response.envelope);
     const summary = importedEnvelope.instrumentFile?.summary || {};
-    document.getElementById("import-title").textContent = `${importedEnvelope.asset?.name || asset.name} · complete instrument file`;
-    document.getElementById("trace-summary").textContent = `${summary.branchCount || 0} branches · ${summary.loadedDataBranches || 0} data branches · ${summary.loadedMetadataBranches || 0} metadata branches · ${series.x?.values.length || 0} primary preview points · ${series.z.length} Z-array candidates`;
-    drawTracePreview(series);
+    const branches = Model.importedBranches(importedEnvelope);
+    document.getElementById("import-title").textContent = `${importedEnvelope.asset?.name || asset.name} · analytical dataset`;
+    document.getElementById("trace-summary").textContent = `${summary.branchCount || 0} GAML elements · ${summary.loadedDataBranches || 0} data traces · ${summary.loadedMetadataBranches || 0} metadata records`;
+    renderTraceHierarchy(branches);
+    const initialIndex = Math.max(0, branches.findIndex((branch) => traceSeriesState(branch).valid));
+    selectTraceBranch(initialIndex);
     importPanel.hidden = false;
     importPanel.scrollIntoView({ behavior: "smooth", block: "start" });
-    showToast(`Import complete: ${summary.loadedDataBranches || 0} data and ${summary.loadedMetadataBranches || 0} metadata branches loaded.`);
+    showToast(`Import complete: ${summary.loadedDataBranches || 0} data traces and ${summary.loadedMetadataBranches || 0} metadata records loaded. Select a trace from the hierarchy.`);
   } catch (error) { showToast(String(error.message || error)); }
   finally { trigger.disabled = false; }
 }
@@ -455,23 +613,29 @@ function renderAssetCard(asset) {
   }
   card.querySelector(".metadata-popover").textContent = metadataText(asset);
   const actions = card.querySelector(".asset-actions");
-  actions.append(button("Insert metadata", () => insertMetadata(asset), true));
-  const downloadButton = button("Download", () => downloadOriginalAsset(asset, downloadButton), true);
+  const nativeViewUrl = (Model.isImageAsset(asset) || Model.isPdfAsset(asset)) ? observedNativeViewUrl(asset) : null;
+
+  // Put the scientifically useful actions first. File details remain available
+  // on demand without obscuring the action row.
+  if (capability.eligible) {
+    const importButton = button("Import trace", () => importTrace(asset, importButton), true);
+    importButton.classList.remove("secondary");
+    actions.append(importButton);
+    actions.append(button("View in Connect", () => openExternal(viewerUrl(asset)), true));
+  }
+  if (Model.isImageAsset(asset)) {
+    const imageButton = button("Load image", () => loadImageAsset(asset, card, actions, imageButton));
+    actions.append(imageButton);
+  }
+  if (nativeViewUrl) actions.append(button("View online", () => openExternal(nativeViewUrl), true));
+  const downloadLabel = Model.isPdfAsset(asset) ? "Download PDF" : "Download original";
+  const downloadButton = button(downloadLabel, () => downloadOriginalAsset(asset, downloadButton), true);
   actions.append(downloadButton);
   const uploadButton = button("Upload new version", () => uploadNewAssetVersion(asset, uploadButton), true);
   uploadButton.title = "Select a file; ELN Light will verify write permission before uploading.";
   actions.append(uploadButton);
-  const nativeViewUrl = (Model.isImageAsset(asset) || Model.isPdfAsset(asset)) ? observedNativeViewUrl(asset) : null;
-  if (nativeViewUrl) actions.append(button("View online", () => openExternal(nativeViewUrl)));
-  if (capability.eligible) {
-    actions.append(button("View in Connect", () => openExternal(viewerUrl(asset))));
-    const importButton = button("Import trace", () => importTrace(asset, importButton), true);
-    actions.append(importButton);
-  }
-  if (Model.isImageAsset(asset)) {
-    const imageButton = button("Preview / drag", () => loadImageAsset(asset, card, actions, imageButton));
-    actions.append(imageButton);
-  }
+  actions.append(button("Insert file summary", () => insertMetadata(asset), true));
+  appendFileDetailsAction(card, actions);
   return card;
 }
 
@@ -510,6 +674,12 @@ async function searchAllAccessibleAssets(event) {
     } else {
       const data = await apiRequest({ pathAndQuery: `/dhap-search/api/v1/search?q=${encodeURIComponent(query)}&count=1000` });
       currentSearchAssets = (data.assetList || []).filter((asset) => String(asset.type || "").toUpperCase() !== "FOLDER");
+      const unquotedQuery = query.replace(/^["']|["']$/g, "");
+      if (currentSearchAssets.length === 0 && (Model.isImageAsset({ name: unquotedQuery }) || Model.isPdfAsset({ name: unquotedQuery }))) {
+        const directSnapshots = await loadDirectSnapshotAssets();
+        currentSearchAssets = Model.filterAssets(directSnapshots, unquotedQuery);
+        if (currentSearchAssets.length > 0) showToast("The search index had not updated; the file was found directly in the Viewer trace-capture folder.");
+      }
     }
     filteredAssets = Model.sortAssets(currentSearchAssets, resultOrder.value);
     currentPage = 1;
@@ -542,17 +712,46 @@ function assetRows(payload) {
   return [];
 }
 
+async function loadDirectSnapshotAssets(onProgress = () => {}) {
+  if (!snapshotFolderCache) {
+    onProgress("Finding folder…");
+    const folderSearch = await apiRequest({ pathAndQuery: `/dhap-search/api/v1/search?q=${encodeURIComponent(SNAPSHOT_FOLDER_NAME)}&count=100` });
+    snapshotFolderCache = assetRows(folderSearch)
+      .filter((asset) => String(asset.type || "").toUpperCase() === "FOLDER" && String(asset.name || "").trim() === SNAPSHOT_FOLDER_NAME)
+      .slice(0, MAX_SNAPSHOT_FOLDERS)
+      .map((asset) => ({ assetId: asset.assetId, name: asset.name }));
+  }
+  const rows = [];
+  for (let index = 0; index < snapshotFolderCache.length; index += 1) {
+    const folder = snapshotFolderCache[index];
+    onProgress(`Loading ${index + 1}/${snapshotFolderCache.length}…`);
+    const listing = await apiRequest({
+      method: "POST",
+      pathAndQuery: "/dhap/dmsvc/api/externaljs/v1/assets/paginatedList",
+      body: { descending: true, limit: 300, folderId: folder.assetId }
+    });
+    rows.push(...assetRows(listing));
+  }
+  return rows;
+}
+
 async function showAccessibleSnapshots() {
   const trigger = document.getElementById("show-snapshots");
   trigger.disabled = true;
   const originalLabel = trigger.textContent;
-  trigger.textContent = "Finding…";
+  trigger.textContent = "Finding folder…";
   try {
-    const imageQueries = VISUAL_SEARCH_TERMS.split(",").map((value) => value.trim()).filter(Boolean);
-    const searchRows = [];
-    for (const query of imageQueries) {
-      const searchData = await apiRequest({ pathAndQuery: `/dhap-search/api/v1/search?q=${encodeURIComponent(query)}&count=1000` });
-      searchRows.push(...assetRows(searchData));
+    const searchRows = await loadDirectSnapshotAssets((label) => { trigger.textContent = label; });
+
+    // Older accounts or deployments may not return folders through entity
+    // search. Retain the bounded indexed search as a compatibility fallback.
+    if (searchRows.length === 0) {
+      trigger.textContent = "Using index fallback…";
+      const imageQueries = VISUAL_SEARCH_TERMS.split(",").map((value) => value.trim()).filter(Boolean);
+      for (const query of imageQueries) {
+        const searchData = await apiRequest({ pathAndQuery: `/dhap-search/api/v1/search?q=${encodeURIComponent(query)}&count=1000` });
+        searchRows.push(...assetRows(searchData));
+      }
     }
     const images = new Map();
     for (const asset of searchRows) {
@@ -564,7 +763,8 @@ async function showAccessibleSnapshots() {
     filteredAssets = Model.sortAssets(currentSearchAssets, "newest");
     currentPage = 1;
     renderResultsPage();
-    showToast(`Found ${filteredAssets.length} accessible image or PDF asset${filteredAssets.length === 1 ? "" : "s"}, newest first.`);
+    const sourceLabel = snapshotFolderCache.length ? ` from ${snapshotFolderCache.length} trace-capture folder${snapshotFolderCache.length === 1 ? "" : "s"}` : " using the search-index fallback";
+    showToast(`Found ${filteredAssets.length} accessible image or PDF asset${filteredAssets.length === 1 ? "" : "s"}${sourceLabel}, newest first.`);
   } catch (error) { showToast(String(error.message || error)); }
   finally { trigger.disabled = false; trigger.textContent = originalLabel; }
 }
@@ -577,8 +777,12 @@ function reorderResults() {
 
 function traceDataHtml() {
   if (!importedEnvelope) throw new Error("Import an instrument file first.");
+  const branch = selectedTraceBranch();
+  if (!branch) throw new Error("Select a trace first.");
   const trace = importedEnvelope.selectedTrace || {};
-  const series = Model.primarySeries(trace.trace);
+  const state = traceSeriesState(branch);
+  if (!state.valid) throw new Error("The selected trace has no validated distinct X/Y pair.");
+  const series = state.series;
   const x = series.x?.values || [], y = series.y?.values || [], z = series.z[0]?.values || [];
   const rowLimit = Math.min(x.length, y.length, 2000);
   const hasZ = z.length > 0;
@@ -589,17 +793,19 @@ function traceDataHtml() {
 
 function traceMetadataHtml() {
   if (!importedEnvelope) throw new Error("Import an instrument file first.");
+  const branch = selectedTraceBranch();
+  if (!branch) throw new Error("Select a trace first.");
   const trace = importedEnvelope.selectedTrace || {};
   const asset = importedEnvelope.asset || {};
   const rows = [
     ["File", asset.name], ["Asset ID", asset.id], ["Version", asset.version],
     ["Trace", trace.name], ["Technique", trace.technique || "Not reported"],
     ["Captured", importedEnvelope.provenance?.capturedAt || "Not reported"],
-    ["Imported branches", importedEnvelope.instrumentFile?.summary?.branchCount || 0],
+    ["GAML path", (branch.path || []).join(" / ")],
     ["Parameters", JSON.stringify(trace.parameters || {})]
   ];
-  const branchRows = Model.importedBranches(importedEnvelope).flatMap((branch) => Model.flattenMetadata(branch.metadata, branch.path.join(" / ")).map((entry) => [entry.path, entry.value]));
-  return `<h2>${Model.escapeHtml(asset.name)} · instrument metadata</h2><table>${[...rows, ...branchRows].map(([key, value]) => `<tr><td><b>${Model.escapeHtml(key)}</b></td><td>${Model.escapeHtml(value ?? "—")}</td></tr>`).join("")}</table>`;
+  const traceRows = Model.flattenMetadata(branch.metadata).map((entry) => [entry.path, entry.value]);
+  return `<h2>${Model.escapeHtml(asset.name)} · ${Model.escapeHtml(trace.name)} · trace metadata</h2><table>${[...rows, ...traceRows].map(([key, value]) => `<tr><td><b>${Model.escapeHtml(key)}</b></td><td>${Model.escapeHtml(value ?? "—")}</td></tr>`).join("")}</table>`;
 }
 
 async function insertExcelRows(rows) {
@@ -625,37 +831,38 @@ async function insertExcelRows(rows) {
 
 function excelTraceRows() {
   if (!importedEnvelope) throw new Error("Import an instrument file first.");
-  const rows = [["Branch", "Point", "X", "Y", "Z"]];
-  for (const branch of Model.importedBranches(importedEnvelope)) {
-    const series = Model.primarySeries(branch.data);
-    const x = series.x?.values || [], y = series.y?.values || [], z = series.z[0]?.values || [];
-    const length = Math.max(x.length, y.length, z.length);
-    for (let index = 0; index < length; index += 1) rows.push([branch.path.join(" / "), index + 1, x[index] ?? "", y[index] ?? "", z[index] ?? ""]);
-  }
+  const branch = selectedTraceBranch();
+  if (!branch) throw new Error("Select a trace first.");
+  const state = traceSeriesState(branch);
+  if (!state.valid) throw new Error("The selected trace has no validated distinct X/Y pair.");
+  const rows = [["Trace", "Point", "X", "Y", "Z"]];
+  const x = state.series.x?.values || [], y = state.series.y?.values || [], z = state.series.z[0]?.values || [];
+  const length = Math.max(x.length, y.length, z.length);
+  for (let index = 0; index < length; index += 1) rows.push([branch.path.join(" / "), index + 1, x[index] ?? "", y[index] ?? "", z[index] ?? ""]);
   return rows;
 }
 
 function excelMetadataRows() {
   if (!importedEnvelope) throw new Error("Import an instrument file first.");
-  const rows = [["Branch", "Metadata path", "Value"]];
-  for (const branch of Model.importedBranches(importedEnvelope)) {
-    for (const entry of Model.flattenMetadata(branch.metadata)) rows.push([branch.path.join(" / "), entry.path, displayValue(entry.value)]);
-  }
+  const branch = selectedTraceBranch();
+  if (!branch) throw new Error("Select a trace first.");
+  const rows = [["Trace", "Metadata path", "Value"]];
+  for (const entry of Model.flattenMetadata(branch.metadata)) rows.push([branch.path.join(" / "), entry.path, displayValue(entry.value)]);
   return rows;
 }
 
 async function insertTraceData() {
   try {
-    if (officeHost === "Excel") { lastExcelTraceInsertion = await insertExcelRows(excelTraceRows()); showToast("All loaded branch data inserted into Excel."); return; }
-    await setSelectedData(traceDataHtml(), Office.CoercionType.Html); showToast("Primary trace data inserted into OneNote.");
+    if (officeHost === "Excel") { lastExcelTraceInsertion = await insertExcelRows(excelTraceRows()); showToast("Selected trace data inserted into Excel."); return; }
+    await setSelectedData(traceDataHtml(), Office.CoercionType.Html); showToast("Selected trace data inserted into OneNote.");
   }
   catch (error) { showToast(String(error.message || error)); }
 }
 
 async function insertTraceMetadata() {
   try {
-    if (officeHost === "Excel") { await insertExcelRows(excelMetadataRows()); showToast("All branch metadata inserted into Excel."); return; }
-    await setSelectedData(traceMetadataHtml(), Office.CoercionType.Html); showToast(`All branch metadata inserted into ${officeHost || "Office"}.`);
+    if (officeHost === "Excel") { await insertExcelRows(excelMetadataRows()); showToast("Selected trace metadata inserted into Excel."); return; }
+    await setSelectedData(traceMetadataHtml(), Office.CoercionType.Html); showToast(`Selected trace metadata inserted into ${officeHost || "Office"}.`);
   }
   catch (error) { showToast(String(error.message || error)); }
 }
@@ -663,11 +870,15 @@ async function insertTraceMetadata() {
 async function insertTraceChart() {
   try {
     if (!importedEnvelope) throw new Error("Import an instrument file first.");
+    const branch = selectedTraceBranch();
+    if (!branch) throw new Error("Select a trace first.");
+    const selectedState = traceSeriesState(branch);
+    if (!selectedState.valid) throw new Error("The selected trace has no validated distinct X/Y pair.");
     if (officeHost === "Excel") {
-      if (!lastExcelTraceInsertion) throw new Error("Insert branch data before creating the Excel chart.");
-      const primary = Model.primarySeries(Model.importedBranches(importedEnvelope)[0]?.data);
+      if (!lastExcelTraceInsertion) throw new Error("Insert the selected trace data before creating the Excel plot.");
+      const primary = selectedState.series;
       const pointCount = Math.min(primary.x?.values.length || 0, primary.y?.values.length || 0);
-      if (pointCount < 2) throw new Error("The first imported branch has no plottable XY data.");
+      if (pointCount < 2) throw new Error("The selected trace has no plottable X/Y data.");
       if (globalThis.ELNLightMockBridge) {
         globalThis.ELNLightMockBridge.record("excel-chart", { type: "XYScatterSmoothNoMarkers", pointCount, sourceColumns: ["X", "Y"] });
       } else {
@@ -680,12 +891,12 @@ async function insertTraceChart() {
           await context.sync();
         });
       }
-      showToast("Primary trace chart inserted into Excel.");
+      showToast("Selected trace plot inserted into Excel.");
       return;
     }
     const base64 = document.getElementById("trace-preview").toDataURL("image/png").split(",", 2)[1];
     await setSelectedData(base64, Office.CoercionType.Image);
-    showToast("Trace chart inserted into OneNote.");
+    showToast("Selected trace plot inserted into OneNote.");
   } catch (error) { showToast(String(error.message || error)); }
 }
 
@@ -694,7 +905,7 @@ function downloadTraceJson() {
   const blob = new Blob([JSON.stringify(importedEnvelope, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.eln-light-v0.7.6.3.json`; anchor.click();
+  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.eln-light-v0.7.6.5.json`; anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 

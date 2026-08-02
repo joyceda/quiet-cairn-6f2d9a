@@ -1,6 +1,6 @@
 /**
  * ELN Light OneNote - Pure asset and scientific-data model
- * Version: 0.7.6.3
+ * Version: 0.7.6.5
  * Created: 2026-08-01
  *
  * Contains deterministic UI decisions that can be tested without Office or
@@ -144,12 +144,28 @@
     return output;
   }
 
+  function numericArraysEquivalent(left, right) {
+    if (!Array.isArray(left) || !Array.isArray(right) || left.length !== right.length) return false;
+    if (left.length === 0) return true;
+    const sampleCount = Math.min(25, left.length);
+    for (let sample = 0; sample < sampleCount; sample += 1) {
+      const index = sampleCount === 1 ? 0 : Math.round((sample * (left.length - 1)) / (sampleCount - 1));
+      if (left[index] !== right[index]) return false;
+    }
+    return true;
+  }
+
   function primarySeries(trace) {
     const arrays = collectNumericArrays(trace);
-    const x = arrays.find((entry) => /\.xdata(?:\[|$)/i.test(entry.path)) || arrays[0] || null;
-    const y = arrays.find((entry) => /\.ydata(?:\[|$)/i.test(entry.path) && entry.values.length === x?.values.length)
-      || arrays.find((entry) => entry !== x && entry.values.length === x?.values.length) || null;
-    const z = arrays.filter((entry) => /\.zdata(?:\[|$)/i.test(entry.path));
+    const xPattern = /\.(?:xdata|xvalues|abscissa|retentiontime|time)(?:\[|$)/i;
+    const yPattern = /\.(?:ydata|yvalues|ordinate|intensity|response|signal)(?:\[|$)/i;
+    const x = arrays.find((entry) => xPattern.test(entry.path)) || arrays[0] || null;
+    const compatible = (entry) => entry !== x
+      && entry.values.length === x?.values.length
+      && !numericArraysEquivalent(entry.values, x?.values);
+    const y = arrays.find((entry) => yPattern.test(entry.path) && compatible(entry))
+      || arrays.find(compatible) || null;
+    const z = arrays.filter((entry) => /\.(?:zdata|zvalues|mass|mz)(?:\[|$)/i.test(entry.path));
     return { x, y, z, arrays };
   }
 
@@ -211,5 +227,5 @@
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
-  return { escapeHtml, flattenFolderTree, filterAssets, assetLocation, assetDateValue, sortAssets, scientificMetadata, viewerCapability, isImageAsset, isPdfAsset, isInstrumentFileCandidate, collectNumericArrays, primarySeries, numericExtent, downsamplePairedSeries, importedBranches, flattenMetadata, formatBytes };
+  return { escapeHtml, flattenFolderTree, filterAssets, assetLocation, assetDateValue, sortAssets, scientificMetadata, viewerCapability, isImageAsset, isPdfAsset, isInstrumentFileCandidate, collectNumericArrays, numericArraysEquivalent, primarySeries, numericExtent, downsamplePairedSeries, importedBranches, flattenMetadata, formatBytes };
 });

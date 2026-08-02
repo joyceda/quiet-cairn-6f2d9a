@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- ELN Light Office task pane | Version 0.7.6.3 | 2026-08-02 -->
+<!-- ELN Light Office task pane | Version 0.7.6.5 | 2026-08-02 -->
 <html lang="en">
   <head>
     <meta charset="utf-8">
@@ -16,7 +16,7 @@
         <p class="eyebrow">ELN LIGHT · ONENOTE ONLINE</p>
         <h1>Connect scientific data</h1>
       </div>
-      <span class="version">v0.7.6.3</span>
+      <span class="version">v0.7.6.5</span>
     </header>
 
     <main>
@@ -41,7 +41,7 @@
           <button id="show-snapshots" class="secondary compact-action" type="button" title="Find recent images and PDFs across accessible Connect storage">Recent images + PDFs</button>
           <button id="clear-search" class="secondary" type="button">Clear</button>
         </form>
-        <p class="hint">Searches all accessible assets by filename or scientific metadata. A full Connect asset ID opens that asset directly without waiting for the search index. Recent images + PDFs searches those formats globally and shows the newest first, including snapshots saved by Connect viewers.</p>
+        <p class="hint">Searches all accessible assets by filename or scientific metadata. A full Connect asset ID opens that asset directly. Recent image filenames and Recent images + PDFs check the Analytical Data Viewer trace-capture folder directly before using the search-index fallback.</p>
       </section>
 
       <section class="results-panel">
@@ -75,14 +75,19 @@
           <button id="close-import" class="link-button" type="button">Close</button>
         </div>
         <div id="trace-summary" class="trace-summary"></div>
-        <canvas id="trace-preview" width="720" height="360" aria-label="Imported scientific trace preview"></canvas>
-        <div class="action-row">
-          <button id="insert-trace-data" type="button">Insert branch data</button>
-          <button id="insert-trace-metadata" class="secondary" type="button">Insert branch metadata</button>
-          <button id="insert-trace-chart" class="secondary" type="button">Insert chart</button>
-          <button id="download-trace-json" class="secondary" type="button">Download JSON</button>
+        <canvas id="trace-preview" width="720" height="360" aria-label="Selected scientific trace plot"></canvas>
+        <pre id="trace-text" class="trace-text" aria-label="Selected trace scientific text">Select a trace to inspect its scientific metadata.</pre>
+        <div class="trace-navigation">
+          <h3>Trace hierarchy</h3>
+          <div id="trace-tree" class="trace-tree" role="tree" aria-label="GAML trace hierarchy"></div>
         </div>
-        <p class="hint">The JSON contains the sanitized skeleton and every loaded X/Y/Z and metadata branch. Word and OneNote tables include primary X/Y/Z values and are limited to 2,000 rows; Excel writes every branch in bounded worksheet chunks.</p>
+        <div class="action-row">
+          <button id="insert-trace-data" type="button">Insert trace data</button>
+          <button id="insert-trace-metadata" class="secondary" type="button">Insert trace metadata</button>
+          <button id="insert-trace-chart" class="secondary" type="button">Insert trace plot</button>
+          <button id="download-trace-json" class="secondary" type="button">Export JSON dataset</button>
+        </div>
+        <p class="hint">Select a trace before inserting its plot or metadata. The JSON export contains the sanitized GAML hierarchy and every loaded X/Y/Z trace; it is not truncated. Word and OneNote data tables remain limited to 2,000 rows.</p>
       </section>
 
       <details class="development-settings">
@@ -108,7 +113,7 @@
           <div class="asset-tags"></div>
           <div class="asset-actions"></div>
         </div>
-        <aside class="metadata-popover" role="tooltip"></aside>
+        <aside class="metadata-popover" aria-label="Scientific file details" hidden></aside>
       </article>
     </template>
 
