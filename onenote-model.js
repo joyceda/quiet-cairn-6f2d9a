@@ -1,0 +1,215 @@
+/**
+ * ELN Light OneNote - Pure asset and scientific-data model
+ * Version: 0.7.6.3
+ * Created: 2026-08-01
+ *
+ * Contains deterministic UI decisions that can be tested without Office or
+ * Chrome. No authentication or browser state is accessed here.
+ */
+
+(function exposeOneNoteModel(root, factory) {
+  "use strict";
+  const model = factory();
+  if (typeof module === "object" && module.exports) module.exports = model;
+  else root.ELNLightOneNoteModel = model;
+})(globalThis, () => {
+  "use strict";
+
+  const IMAGE_TYPE = /(?:^|:)\s*(png|jpe?g|gif|webp|bmp|svg|tiff?)$/i;
+  // Formats explicitly exercised or identified for scientific Viewer use in
+  // this prototype. Sparse search results may omit run/conversion metadata.
+  const INSTRUMENT_FILE_TYPE = /(?:^|:)\s*(spc|raw|gaml|jdx|dx|cdf|mzml|mzxml)$/i;
+  const PREPARED_METADATA_KEYS = ["rundate", "runDate", "converterversion", "converterVersion", "techniques", "datatype", "keyfileassetid"];
+  const INTERNAL_METADATA_PREFIXES = ["permission", "accessrole", "accessright", "acl", "role", "ownerpid", "ownerid", "ownerrole", "createdbypid", "tenant", "token", "session", "shared", "locked"];
+
+  function escapeHtml(value) {
+    return String(value ?? "").replace(/[&<>"']/g, (character) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", "\"": "&quot;", "'": "&#39;" })[character]);
+  }
+
+  function flattenFolderTree(root) {
+    const rows = [];
+    const visit = (node, depth = 0) => {
+      if (!node || typeof node !== "object") return;
+      if (String(node.type || "").toUpperCase() === "FOLDER") rows.push({ assetId: node.assetId, name: node.name || "Folder", depth });
+      if (Array.isArray(node.children)) node.children.forEach((child) => visit(child, depth + 1));
+    };
+    visit(root);
+    return rows;
+  }
+
+  function searchableText(asset) {
+    const values = [asset?.name, asset?.type, asset?.owner, asset?.instrumentType, asset?.alias];
+    for (const source of [asset?.metadata, asset?.displayMetadata, asset?.appLinkProperties]) {
+      if (!source || typeof source !== "object") continue;
+      for (const [key, value] of Object.entries(source)) values.push(key, Array.isArray(value) ? value.join(" ") : value);
+    }
+    return values.filter((value) => value !== null && value !== undefined).join(" ").toLowerCase();
+  }
+
+  function filterAssets(assets, query) {
+    const terms = String(query || "").trim().toLowerCase().split(/\s+/).filter(Boolean);
+    return (Array.isArray(assets) ? assets : []).filter((asset) => terms.every((term) => searchableText(asset).includes(term)));
+  }
+
+  // Search payloads have varied between releases. Prefer a readable path when
+  // one is present, otherwise retain the stable parent-folder identifier so
+  // duplicate filenames can still be distinguished without extra API calls.
+  function assetLocation(asset) {
+    const candidate = asset?.filePath ?? asset?.fullPath ?? asset?.storagePath ?? asset?.parentPath ?? asset?.path ?? asset?.breadcrumb;
+    if (Array.isArray(candidate)) return candidate.filter(Boolean).join(" / ");
+    if (typeof candidate === "string" && candidate.trim()) return candidate.trim();
+    const parentName = asset?.parentName ?? asset?.parentAssetName ?? asset?.folderName;
+    if (parentName) return String(parentName);
+    if (asset?.parentAssetId) return `Parent folder ${asset.parentAssetId}`;
+    return "Location not reported by search";
+  }
+
+  function assetDateValue(asset) {
+    for (const candidate of [asset?.lastModified, asset?.dateModified, asset?.modified, asset?.dateCreated, asset?.createdAt, asset?.runDate]) {
+      if (candidate === null || candidate === undefined || candidate === "") continue;
+      const numeric = Number(candidate);
+      if (Number.isFinite(numeric)) return numeric;
+      const parsed = Date.parse(String(candidate));
+      if (Number.isFinite(parsed)) return parsed;
+    }
+    return 0;
+  }
+
+  function sortAssets(assets, order = "newest") {
+    const rows = [...(Array.isArray(assets) ? assets : [])];
+    const byName = (left, right) => String(left?.name || "").localeCompare(String(right?.name || ""), undefined, { sensitivity: "base" });
+    if (order === "name") return rows.sort(byName);
+    const direction = order === "oldest" ? 1 : -1;
+    return rows.sort((left, right) => direction * (assetDateValue(left) - assetDateValue(right)) || byName(left, right));
+  }
+
+  function scientificMetadata(asset) {
+    const output = {};
+    for (const source of [asset?.displayMetadata, asset?.metadata, asset?.appLinkProperties]) {
+      if (!source || typeof source !== "object") continue;
+      for (const [key, value] of Object.entries(source)) {
+        const normalizedKey = key.toLowerCase().replace(/[^a-z0-9]/g, "");
+        if (INTERNAL_METADATA_PREFIXES.some((prefix) => normalizedKey.startsWith(prefix)) || value === null || value === undefined || value === "") continue;
+        if (typeof value === "object" && !Array.isArray(value)) continue;
+        output[key] = value;
+      }
+    }
+    return output;
+  }
+
+  function viewerCapability(asset) {
+    const metadata = { ...(asset?.metadata || {}), ...(asset?.displayMetadata || {}) };
+    const hasRunDate = asset?.runDate !== null && asset?.runDate !== undefined || metadata.rundate || metadata.runDate;
+    const hasConversionMetadata = PREPARED_METADATA_KEYS.some((key) => metadata[key] !== null && metadata[key] !== undefined && metadata[key] !== "");
+    const instrumentCandidate = isInstrumentFileCandidate(asset);
+    const ready = Boolean(hasRunDate || hasConversionMetadata);
+    return {
+      eligible: Boolean(ready || instrumentCandidate),
+      ready,
+      basis: hasRunDate ? "run-date" : hasConversionMetadata ? "conversion-metadata" : instrumentCandidate ? "instrument-format" : "not-indicated",
+      note: ready
+        ? "Viewer eligible; Connect may regenerate expired viewing metadata."
+        : instrumentCandidate
+          ? "Scientific instrument format; Connect may need time to create or recreate viewing metadata."
+        : "No completed run or conversion metadata is visible."
+    };
+  }
+
+  function isImageAsset(asset) {
+    const type = String(asset?.type || "");
+    const name = String(asset?.name || "");
+    return IMAGE_TYPE.test(type) || /\.(png|jpe?g|gif|webp|bmp|svg|tiff?)$/i.test(name);
+  }
+
+  function isPdfAsset(asset) {
+    const type = String(asset?.type || "");
+    const name = String(asset?.name || "");
+    return /PDF/i.test(type) || /\.pdf$/i.test(name);
+  }
+
+  function isInstrumentFileCandidate(asset) {
+    const type = String(asset?.type || "");
+    const name = String(asset?.name || "");
+    return INSTRUMENT_FILE_TYPE.test(type) || /\.(spc|raw|gaml|jdx|dx|cdf|mzml|mzxml)$/i.test(name);
+  }
+
+  function collectNumericArrays(value, path = "trace", output = [], depth = 0) {
+    if (depth > 30 || value === null || value === undefined) return output;
+    if (Array.isArray(value)) {
+      if (value.length > 0 && value.every((item) => typeof item === "number" && Number.isFinite(item))) output.push({ path, values: value });
+      else value.forEach((child, index) => collectNumericArrays(child, `${path}[${index}]`, output, depth + 1));
+    } else if (typeof value === "object") {
+      for (const [key, child] of Object.entries(value)) collectNumericArrays(child, `${path}.${key}`, output, depth + 1);
+    }
+    return output;
+  }
+
+  function primarySeries(trace) {
+    const arrays = collectNumericArrays(trace);
+    const x = arrays.find((entry) => /\.xdata(?:\[|$)/i.test(entry.path)) || arrays[0] || null;
+    const y = arrays.find((entry) => /\.ydata(?:\[|$)/i.test(entry.path) && entry.values.length === x?.values.length)
+      || arrays.find((entry) => entry !== x && entry.values.length === x?.values.length) || null;
+    const z = arrays.filter((entry) => /\.zdata(?:\[|$)/i.test(entry.path));
+    return { x, y, z, arrays };
+  }
+
+  // Computes bounds without spreading a potentially instrument-sized array
+  // into function arguments, which can overflow the JavaScript call stack.
+  function numericExtent(values) {
+    let minimum = Infinity;
+    let maximum = -Infinity;
+    let count = 0;
+    for (const value of Array.isArray(values) ? values : []) {
+      if (!Number.isFinite(value)) continue;
+      minimum = Math.min(minimum, value);
+      maximum = Math.max(maximum, value);
+      count += 1;
+    }
+    return count ? { minimum, maximum, count } : null;
+  }
+
+  // Retains the first and last points while bounding preview work. The full
+  // arrays remain untouched in the import envelope and Excel/JSON outputs.
+  function downsamplePairedSeries(xValues, yValues, maximumPoints = 2000) {
+    const x = Array.isArray(xValues) ? xValues : [];
+    const y = Array.isArray(yValues) ? yValues : [];
+    const pairCount = Math.min(x.length, y.length);
+    const limit = Math.max(2, Math.floor(Number(maximumPoints) || 2000));
+    if (pairCount === 0) return { x: [], y: [], sourcePointCount: 0 };
+    const targetCount = Math.min(pairCount, limit);
+    const sampledX = [];
+    const sampledY = [];
+    for (let sample = 0; sample < targetCount; sample += 1) {
+      const index = targetCount === 1 ? 0 : Math.round((sample * (pairCount - 1)) / (targetCount - 1));
+      const xValue = x[index];
+      const yValue = y[index];
+      if (!Number.isFinite(xValue) || !Number.isFinite(yValue)) continue;
+      sampledX.push(xValue);
+      sampledY.push(yValue);
+    }
+    return { x: sampledX, y: sampledY, sourcePointCount: pairCount };
+  }
+
+  function importedBranches(envelope) {
+    return Array.isArray(envelope?.instrumentFile?.branches) ? envelope.instrumentFile.branches : [];
+  }
+
+  function flattenMetadata(value, path = "metadata", output = [], depth = 0) {
+    if (depth > 40 || value === null || value === undefined) return output;
+    if (Array.isArray(value)) value.forEach((child, index) => flattenMetadata(child, `${path}[${index}]`, output, depth + 1));
+    else if (typeof value === "object") {
+      for (const [key, child] of Object.entries(value)) flattenMetadata(child, `${path}.${key}`, output, depth + 1);
+    } else output.push({ path, value });
+    return output;
+  }
+
+  function formatBytes(value) {
+    const bytes = Number(value);
+    if (!Number.isFinite(bytes)) return "—";
+    if (bytes < 1024) return `${bytes} B`;
+    if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+    return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  return { escapeHtml, flattenFolderTree, filterAssets, assetLocation, assetDateValue, sortAssets, scientificMetadata, viewerCapability, isImageAsset, isPdfAsset, isInstrumentFileCandidate, collectNumericArrays, primarySeries, numericExtent, downsamplePairedSeries, importedBranches, flattenMetadata, formatBytes };
+});

@@ -1,0 +1,7 @@
+<!-- ELN Light neutral demo icon | Version 0.7.6.3 | 2026-08-02 -->
+<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32" role="img" aria-label="ELN Light">
+  <rect width="32" height="32" rx="6" fill="#0878be"/>
+  <path d="M9 7h10l4 4v14H9z" fill="#fff"/>
+  <path d="M19 7v5h5" fill="none" stroke="#0878be" stroke-width="2"/>
+  <path d="M12 17h8M12 21h8" stroke="#0878be" stroke-width="2"/>
+</svg>

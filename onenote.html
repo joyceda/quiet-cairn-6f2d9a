@@ -1,0 +1,133 @@
+<!doctype html>
+<!-- ELN Light Office task pane | Version 0.7.6.3 | 2026-08-02 -->
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="referrer" content="no-referrer">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://appsforoffice.microsoft.com; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'">
+    <title>ELN Light for OneNote</title>
+    <link rel="stylesheet" href="onenote.css">
+    <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
+  </head>
+  <body>
+    <header class="app-header">
+      <div>
+        <p class="eyebrow">ELN LIGHT · ONENOTE ONLINE</p>
+        <h1>Connect scientific data</h1>
+      </div>
+      <span class="version">v0.7.6.3</span>
+    </header>
+
+    <main>
+      <section class="connection-bar" aria-live="polite">
+        <span id="bridge-indicator" class="indicator"></span>
+        <span id="bridge-status">Connecting to the browser bridge…</span>
+        <button id="reconnect" class="link-button" type="button">Reconnect</button>
+      </section>
+
+      <section id="transfer-status-panel" class="transfer-status" data-state="idle" aria-live="polite">
+        <div><p class="step">Last file transfer</p><p id="transfer-status-text">No file transfer has been attempted since the extension started.</p></div>
+        <button id="refresh-transfer-status" class="link-button" type="button">Refresh status</button>
+      </section>
+
+      <section class="search-panel">
+        <div class="section-heading">
+          <div><p class="step">1 · Find assets</p><h2>Search scientific files</h2></div>
+        </div>
+        <form id="search-form" class="search-form">
+          <input id="search-query" type="search" placeholder="File, sample ID, compound or asset ID" autocomplete="off" aria-label="Search scientific assets">
+          <button type="submit">Search</button>
+          <button id="show-snapshots" class="secondary compact-action" type="button" title="Find recent images and PDFs across accessible Connect storage">Recent images + PDFs</button>
+          <button id="clear-search" class="secondary" type="button">Clear</button>
+        </form>
+        <p class="hint">Searches all accessible assets by filename or scientific metadata. A full Connect asset ID opens that asset directly without waiting for the search index. Recent images + PDFs searches those formats globally and shows the newest first, including snapshots saved by Connect viewers.</p>
+      </section>
+
+      <section class="results-panel">
+        <div class="section-heading">
+          <div><p class="step">2 · Results</p><h2 id="results-title">No search yet</h2></div>
+          <div class="result-controls">
+            <label for="result-order">Order</label>
+            <select id="result-order">
+              <option value="newest">Newest modified</option>
+              <option value="oldest">Oldest modified</option>
+              <option value="name">Filename A–Z</option>
+            </select>
+            <span id="result-count" class="count">0</span>
+          </div>
+        </div>
+        <div id="results" class="results" aria-live="polite">
+          <div class="empty-card">Search for a file, sample ID or compound.</div>
+        </div>
+        <nav id="results-pagination" class="pagination" aria-label="Search result pages" hidden>
+          <button id="first-page" class="secondary" type="button">First</button>
+          <button id="previous-page" class="secondary" type="button">Previous</button>
+          <span id="page-status">Page 1 of 1</span>
+          <button id="next-page" class="secondary" type="button">Next</button>
+          <button id="last-page" class="secondary" type="button">Last</button>
+        </nav>
+      </section>
+
+      <section id="import-panel" class="import-panel" hidden>
+        <div class="section-heading">
+          <div><p class="step">3 · Scientific import</p><h2 id="import-title">Instrument-file branches</h2></div>
+          <button id="close-import" class="link-button" type="button">Close</button>
+        </div>
+        <div id="trace-summary" class="trace-summary"></div>
+        <canvas id="trace-preview" width="720" height="360" aria-label="Imported scientific trace preview"></canvas>
+        <div class="action-row">
+          <button id="insert-trace-data" type="button">Insert branch data</button>
+          <button id="insert-trace-metadata" class="secondary" type="button">Insert branch metadata</button>
+          <button id="insert-trace-chart" class="secondary" type="button">Insert chart</button>
+          <button id="download-trace-json" class="secondary" type="button">Download JSON</button>
+        </div>
+        <p class="hint">The JSON contains the sanitized skeleton and every loaded X/Y/Z and metadata branch. Word and OneNote tables include primary X/Y/Z values and are limited to 2,000 rows; Excel writes every branch in bounded worksheet chunks.</p>
+      </section>
+
+      <details class="development-settings">
+        <summary>Development connection</summary>
+        <label for="extension-id">Chrome extension ID</label>
+        <input id="extension-id" value="goajklkcfgbifhcaogdjcfejofddiibh" autocomplete="off">
+      </details>
+
+      <details id="mock-output-panel" class="development-settings" hidden open>
+        <summary>Local verification output</summary>
+        <pre id="mock-output">No insertion tested yet.</pre>
+      </details>
+    </main>
+
+    <template id="result-template">
+      <article class="asset-card">
+        <div class="asset-icon" aria-hidden="true">DATA</div>
+        <div class="asset-main">
+          <div class="asset-title-row">
+            <div><h3 class="asset-name"></h3><p class="asset-subtitle"></p><p class="asset-location"></p></div>
+            <span class="prepared-badge"></span>
+          </div>
+          <div class="asset-tags"></div>
+          <div class="asset-actions"></div>
+        </div>
+        <aside class="metadata-popover" role="tooltip"></aside>
+      </article>
+    </template>
+
+    <section id="write-confirmation" class="confirmation-overlay" role="dialog" aria-modal="true" aria-labelledby="write-confirmation-title" hidden>
+      <div class="confirmation-card">
+        <p class="step">Confirm Connect write</p>
+        <h2 id="write-confirmation-title">Upload a new asset version?</h2>
+        <p id="write-confirmation-text"></p>
+        <p class="hint">This creates a new version in Connect. Existing versions remain in the asset history.</p>
+        <div class="action-row confirmation-actions">
+          <button id="cancel-write" class="secondary" type="button">Cancel</button>
+          <button id="confirm-write" type="button">Upload new version</button>
+        </div>
+      </div>
+    </section>
+
+    <div id="toast" class="toast" role="status" hidden></div>
+    <script src="mock-bridge.js"></script>
+    <script src="onenote-model.js"></script>
+    <script src="onenote.js"></script>
+  </body>
+</html>
