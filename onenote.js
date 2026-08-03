@@ -1,6 +1,6 @@
 /**
  * Thermo Fisher Connect Office - Search, Viewer handoff, and scientific import controller
- * Version: 0.8.0.6
+ * Version: 0.8.0.7
  * Created: 2026-08-01
  *
  * Uses Chrome external messaging with the page-independent extension service
@@ -397,9 +397,9 @@ async function apiRequest({ method = "GET", pathAndQuery, body = null }) {
   const redirectedToLogin = response?.redirected && (finalOrigin !== "https://apps.thermofisher.com" || /\/(?:login|auth|identity|oidc)(?:\/|$)/i.test(finalPath));
   const apiReturnedHtml = /text\/html/i.test(contentType);
   if (response?.status === 401 || redirectedToLogin || apiReturnedHtml) {
-    setConnectLoginRequired();
-    const error = new Error("Connect sign-in is required.");
-    error.code = "CONNECT_LOGIN_REQUIRED";
+    setConnectLoginRequired("Connect is signed in in the browser, but the bridge could not validate that session. Keep the Connect tab open, then select Check again.");
+    const error = new Error("The bridge could not validate the Connect browser session. Keep the signed-in Connect tab open and try again.");
+    error.code = "CONNECT_SESSION_UNAVAILABLE";
     throw error;
   }
   if (!response || response.status < 200 || response.status >= 300) throw new Error(`Thermo Fisher returned HTTP ${response?.status || "unknown"}.`);
