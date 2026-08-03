@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- ELN Light Office task pane | Version 0.7.6.6 | 2026-08-02 -->
+<!-- ELN Light Office task pane | Version 0.7.7.0 | 2026-08-02 -->
 <html lang="en">
   <head>
     <meta charset="utf-8">
@@ -16,7 +16,7 @@
         <p class="eyebrow">ELN LIGHT · ONENOTE ONLINE</p>
         <h1>Connect scientific data</h1>
       </div>
-      <span class="version">v0.7.6.6</span>
+      <span class="version">v0.7.7.0</span>
     </header>
 
     <main>
@@ -31,9 +31,61 @@
         <button id="refresh-transfer-status" class="link-button" type="button">Refresh status</button>
       </section>
 
+      <section class="instruments-panel" aria-labelledby="instruments-title">
+        <div class="section-heading">
+          <div><p class="step">1 · Instruments</p><h2 id="instruments-title">Favourite instruments</h2></div>
+          <button id="open-instrument-list" class="secondary" type="button">Open instrument list</button>
+        </div>
+        <p class="hint">Loads only the three Connect favourites and their current status. Telemetry and events are not requested.</p>
+        <div id="favourite-instruments" class="instrument-grid" aria-live="polite">
+          <div class="empty-card">Connect to load favourite instruments.</div>
+        </div>
+        <div id="instrument-list-panel" class="instrument-list-panel" hidden>
+          <div class="section-heading instrument-list-heading">
+            <div><p class="step">Accessible instruments</p><h3 id="instrument-list-title">Instrument list</h3></div>
+            <button id="close-instrument-list" class="link-button" type="button">Close</button>
+          </div>
+          <div class="instrument-list-controls">
+            <input id="instrument-filter" type="search" placeholder="Match name, serial, model or type" aria-label="Filter loaded instruments">
+            <select id="instrument-order" aria-label="Order loaded instruments">
+              <option value="recent">Most recently updated</option>
+              <option value="name">Instrument name A–Z</option>
+              <option value="status">Status</option>
+            </select>
+          </div>
+          <div id="instrument-list" class="instrument-grid" aria-live="polite"></div>
+          <nav id="instrument-pagination" class="pagination" aria-label="Instrument list pages">
+            <button id="previous-instruments" class="secondary" type="button">Previous</button>
+            <span id="instrument-page-status">Page 1</span>
+            <button id="next-instruments" class="secondary" type="button">Next</button>
+          </nav>
+        </div>
+      </section>
+
+      <section id="telemetry-panel" class="telemetry-panel" hidden aria-labelledby="telemetry-title">
+        <div class="section-heading">
+          <div><p class="step">Instrument history</p><h2 id="telemetry-title">Telemetry streams</h2></div>
+          <button id="close-telemetry" class="link-button" type="button">Close</button>
+        </div>
+        <p class="hint">Select time/value streams first. Values and events are fetched only after you request a bounded time range.</p>
+        <div id="telemetry-streams" class="telemetry-streams"></div>
+        <div class="telemetry-range">
+          <label for="telemetry-from">From</label><input id="telemetry-from" type="datetime-local">
+          <label for="telemetry-to">To</label><input id="telemetry-to" type="datetime-local">
+        </div>
+        <div class="action-row telemetry-actions">
+          <button id="telemetry-30-days" type="button">Get last 30 days</button>
+          <button id="telemetry-date-range" class="secondary" type="button">Get date range</button>
+          <button id="telemetry-open-connect" class="secondary" type="button">Open in Connect</button>
+        </div>
+        <p id="telemetry-summary" class="trace-summary" aria-live="polite"></p>
+        <canvas id="telemetry-chart" width="720" height="360" aria-label="Historical instrument telemetry chart"></canvas>
+        <div id="telemetry-events" class="telemetry-events"></div>
+      </section>
+
       <section class="search-panel">
         <div class="section-heading">
-          <div><p class="step">1 · Find assets</p><h2>Search scientific files</h2></div>
+          <div><p class="step">2 · Find assets</p><h2>Search scientific files</h2></div>
         </div>
         <form id="search-form" class="search-form">
           <input id="search-query" type="search" placeholder="File, sample ID, compound or asset ID" autocomplete="off" aria-label="Search scientific assets">
@@ -46,7 +98,7 @@
 
       <section class="results-panel">
         <div class="section-heading">
-          <div><p class="step">2 · Results</p><h2 id="results-title">No search yet</h2></div>
+          <div><p class="step">3 · Results</p><h2 id="results-title">No search yet</h2></div>
           <div class="result-controls">
             <label for="result-order">Order</label>
             <select id="result-order">

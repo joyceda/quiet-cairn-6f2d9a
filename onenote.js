@@ -1,6 +1,6 @@
 /**
  * ELN Light Office - Search, Viewer handoff, and scientific import controller
- * Version: 0.7.6.6
+ * Version: 0.7.7.0
  * Created: 2026-08-01
  *
  * Uses Chrome external messaging with the page-independent extension service
@@ -22,6 +22,12 @@ const importPanel = document.getElementById("import-panel");
 const toast = document.getElementById("toast");
 const transferPanel = document.getElementById("transfer-status-panel");
 const transferStatusText = document.getElementById("transfer-status-text");
+const favouriteInstrumentsElement = document.getElementById("favourite-instruments");
+const instrumentListPanel = document.getElementById("instrument-list-panel");
+const instrumentListElement = document.getElementById("instrument-list");
+const instrumentFilter = document.getElementById("instrument-filter");
+const instrumentOrder = document.getElementById("instrument-order");
+const telemetryPanel = document.getElementById("telemetry-panel");
 let officeReady = false;
 let officeHost = null;
 let currentSearchAssets = [];
@@ -31,6 +37,7 @@ const RESULTS_PER_PAGE = 12;
 const VISUAL_SEARCH_TERMS = "png,jpg,jpeg,gif,webp,bmp,svg,tif,tiff,pdf";
 const SNAPSHOT_FOLDER_NAME = "Analytical Data Viewer : Trace captures";
 const MAX_SNAPSHOT_FOLDERS = 4;
+const MAX_SNAPSHOT_ROOT_TREES = 12;
 let importedEnvelope = null;
 let selectedTraceBranchIndex = -1;
 let snapshotFolderCache = null;
@@ -38,6 +45,15 @@ let snapshotDiscoverySeedRows = [];
 let lastExcelTraceInsertion = null;
 let toastTimer = null;
 let writeConfirmationResolver = null;
+let favouritesLoaded = false;
+let instrumentListLoaded = false;
+let currentInstrumentRows = [];
+let instrumentPageIndex = 0;
+let instrumentPageCursors = [null];
+let instrumentNextPageKey = null;
+let selectedTelemetryInstrument = null;
+let selectedTelemetryStreams = [];
+const statusCache = new Map();
 
 const EXPORT_REMOVED_ACCESS_CONTEXT_KEY = /^(?:sharedwith.*|permissions?|permissionid|acl|access(?:role|right|rights|level)?|owner(?:pid|id|role|email|user|username)?|createdby.*|modifiedby.*|uploadedby.*|collaborators?|tenant(?:id)?|user(?:name|id|email)|email)$/i;
 const EXPORT_EMAIL_ADDRESS = /\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b/i;
@@ -217,6 +233,335 @@ async function apiRequest({ method = "GET", pathAndQuery, body = null }) {
   try { return JSON.parse(responseText); } catch { throw new Error("Thermo Fisher returned a non-JSON response."); }
 }
 
+function instrumentRows(payload) {
+  if (Array.isArray(payload)) return payload;
+  for (const key of ["favoriteDevice", "userDeviceDetailsList", "deviceList", "devices", "items"]) {
+    if (Array.isArray(payload?.[key])) return payload[key];
+  }
+  return [];
+}
+
+function instrumentId(instrument) {
+  return String(instrument?.deviceId || instrument?.id || "").trim();
+}
+
+function instrumentName(instrument) {
+  return String(instrument?.deviceName || instrument?.instrumentName || instrument?.name || instrument?.serialNumber || "Unnamed instrument");
+}
+
+function instrumentUpdatedAt(instrument) {
+  const candidate = instrument?.lastModified || instrument?.updatedAt || instrument?.modifiedAt || instrument?.metadata?.lastModified || instrument?.metadata?.updatedAt;
+  const numeric = Number(candidate);
+  if (Number.isFinite(numeric) && numeric > 0) return numeric;
+  const parsed = Date.parse(candidate);
+  return Number.isFinite(parsed) ? parsed : 0;
+}
+
+function instrumentStatusLabel(status) {
+  return String(status?.overallStatus || status?.deviceStatus || status?.connectivityStatus || "Unknown").trim() || "Unknown";
+}
+
+function instrumentNativeUrl(instrument) {
+  const metadata = instrument?.metadata && typeof instrument.metadata === "object" ? instrument.metadata : {};
+  const candidates = [instrument?.detailsApplicationUrl, instrument?.applicationUrl, instrument?.webUrl, metadata.detailsApplicationUrl, metadata.applicationUrl, metadata.webUrl, metadata.moreInfoUrl];
+  for (const candidate of candidates) {
+    try {
+      const url = new URL(candidate);
+      if (url.origin === "https://apps.thermofisher.com" && url.pathname.startsWith("/apps/")) return url.href;
+    } catch { /* Route metadata is optional. */ }
+  }
+  const type = String(instrument?.deviceType || instrument?.type || "").toLowerCase();
+  if (type.includes("momentum")) return `https://apps.thermofisher.com/apps/lem/#/momentum?deviceId=${encodeURIComponent(instrumentId(instrument))}`;
+  return "https://apps.thermofisher.com/apps/lem/";
+}
+
+function openInstrumentInConnect(instrument) {
+  window.open(instrumentNativeUrl(instrument), "_blank", "noopener,noreferrer");
+}
+
+async function loadInstrumentStatus(instrument) {
+  const deviceId = instrumentId(instrument);
+  if (!deviceId) return { overallStatus: "Unknown" };
+  if (statusCache.has(deviceId)) return statusCache.get(deviceId);
+  try {
+    const status = await apiRequest({ pathAndQuery: `/api/let-csm-overall-status-processor/v1/status/${encodeURIComponent(deviceId)}` });
+    statusCache.set(deviceId, status);
+    return status;
+  } catch {
+    const unavailable = { overallStatus: "Unknown" };
+    statusCache.set(deviceId, unavailable);
+    return unavailable;
+  }
+}
+
+function renderInstrumentCard(instrument) {
+  const card = document.createElement("article");
+  card.className = "instrument-card";
+  const status = instrument.__status || { overallStatus: "Unknown" };
+  const label = instrumentStatusLabel(status);
+  const statusClass = /alarm/i.test(label) ? "alarming" : /warn/i.test(label) ? "warning" : /normal/i.test(label) ? "normal" : "";
+  const name = instrumentName(instrument);
+  const type = instrument.deviceType || instrument.type || "Device";
+  const details = [instrument.model, instrument.serialNumber ? `S/N ${instrument.serialNumber}` : null].filter(Boolean).join(" · ");
+  const header = document.createElement("div");
+  header.className = "instrument-card-header";
+  const title = document.createElement("div");
+  const h3 = document.createElement("h3");
+  h3.textContent = name;
+  const subtitle = document.createElement("p");
+  subtitle.textContent = [type, details].filter(Boolean).join(" · ");
+  title.append(h3, subtitle);
+  const badge = document.createElement("span");
+  badge.className = `instrument-status ${statusClass}`.trim();
+  badge.textContent = label;
+  header.append(title, badge);
+  const statusDetail = document.createElement("p");
+  statusDetail.textContent = [status.deviceStatus && `Device ${status.deviceStatus}`, status.monitorStatus && `Monitor ${status.monitorStatus}`, status.connectivityStatus && `Connectivity ${status.connectivityStatus}`].filter(Boolean).join(" · ") || "No additional status reported.";
+  const actions = document.createElement("div");
+  actions.className = "instrument-actions";
+  const telemetry = document.createElement("button");
+  telemetry.type = "button";
+  telemetry.textContent = "Telemetry";
+  telemetry.addEventListener("click", () => openTelemetryStreams(instrument).catch((error) => showToast(String(error.message || error))));
+  const moreInfo = document.createElement("button");
+  moreInfo.type = "button";
+  moreInfo.className = "secondary";
+  moreInfo.textContent = "More info…";
+  moreInfo.addEventListener("click", () => openInstrumentInConnect(instrument));
+  actions.append(telemetry, moreInfo);
+  card.append(header, statusDetail, actions);
+  return card;
+}
+
+function renderInstrumentRows(target, rows, emptyMessage) {
+  target.replaceChildren();
+  if (!rows.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-card";
+    empty.textContent = emptyMessage;
+    target.append(empty);
+    return;
+  }
+  rows.forEach((instrument) => target.append(renderInstrumentCard(instrument)));
+}
+
+async function withVisibleStatuses(rows) {
+  return mapWithConcurrency(rows, 3, async (instrument) => ({ ...instrument, __status: await loadInstrumentStatus(instrument) }));
+}
+
+async function loadFavouriteInstruments() {
+  if (favouritesLoaded) return;
+  favouriteInstrumentsElement.innerHTML = '<div class="empty-card">Loading the three Connect favourites…</div>';
+  try {
+    const favorites = await apiRequest({ pathAndQuery: "/dconnect/api/v1/user/getfavorites" });
+    let rows = [...instrumentRows(favorites), ...(Array.isArray(favorites?.favoriteInstrument) ? favorites.favoriteInstrument : [])].slice(0, 3);
+    if (!rows.length) {
+      const accessible = await apiRequest({ pathAndQuery: "/api/dccollections/v1/user/devices" });
+      rows = instrumentRows(accessible).slice(0, 3);
+    }
+    renderInstrumentRows(favouriteInstrumentsElement, await withVisibleStatuses(rows), "No favourite instruments were returned by Connect.");
+    favouritesLoaded = true;
+  } catch (error) {
+    renderInstrumentRows(favouriteInstrumentsElement, [], `Favourite instruments unavailable: ${error.message || error}`);
+  }
+}
+
+function filteredInstrumentRows() {
+  const query = instrumentFilter.value.trim().toLowerCase();
+  let rows = currentInstrumentRows.filter((instrument) => !query || [instrumentName(instrument), instrument.serialNumber, instrument.model, instrument.deviceType, instrument.type].some((value) => String(value || "").toLowerCase().includes(query)));
+  if (instrumentOrder.value === "name") rows = [...rows].sort((a, b) => instrumentName(a).localeCompare(instrumentName(b)));
+  else if (instrumentOrder.value === "status") rows = [...rows].sort((a, b) => instrumentStatusLabel(a.__status).localeCompare(instrumentStatusLabel(b.__status)));
+  else rows = [...rows].sort((a, b) => instrumentUpdatedAt(b) - instrumentUpdatedAt(a) || instrumentName(a).localeCompare(instrumentName(b)));
+  return rows;
+}
+
+function renderInstrumentPage() {
+  renderInstrumentRows(instrumentListElement, filteredInstrumentRows(), "No instruments on this page match the filter.");
+  document.getElementById("instrument-page-status").textContent = `Page ${instrumentPageIndex + 1}`;
+  document.getElementById("previous-instruments").disabled = instrumentPageIndex === 0;
+  document.getElementById("next-instruments").disabled = !instrumentNextPageKey;
+}
+
+async function loadInstrumentPage(pageIndex) {
+  const cursor = instrumentPageCursors[pageIndex] || null;
+  instrumentListElement.innerHTML = '<div class="empty-card">Loading this instrument page and its visible statuses…</div>';
+  let response;
+  try {
+    const query = cursor ? `?nextPageKey=${encodeURIComponent(cursor)}` : "";
+    response = await apiRequest({ pathAndQuery: `/dconnect/api/v3/user/devicelist${query}` });
+  } catch {
+    const query = cursor ? `&nextPageKey=${encodeURIComponent(cursor)}` : "";
+    response = await apiRequest({ pathAndQuery: `/dconnect/api/v2/user/devicelist?type=All${query}` });
+  }
+  currentInstrumentRows = await withVisibleStatuses(instrumentRows(response));
+  instrumentNextPageKey = response?.nextPageKey || null;
+  instrumentPageIndex = pageIndex;
+  if (instrumentNextPageKey) instrumentPageCursors[pageIndex + 1] = instrumentNextPageKey;
+  renderInstrumentPage();
+}
+
+async function openInstrumentList() {
+  instrumentListPanel.hidden = false;
+  if (!instrumentListLoaded) {
+    await loadInstrumentPage(0);
+    instrumentListLoaded = true;
+  }
+  instrumentListPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function collectTelemetryStreams(value, streams = new Map(), depth = 0) {
+  if (depth > 7 || value === null || typeof value !== "object") return [...streams.values()];
+  if (Array.isArray(value)) {
+    value.forEach((child) => collectTelemetryStreams(child, streams, depth + 1));
+    return [...streams.values()];
+  }
+  const metric = value.metricKey || value.metric || value.key;
+  const name = value.displayName || value.name || value.label || metric;
+  const unit = value.unit || value.units || "";
+  if (typeof metric === "string" && metric.trim() && (value.type || value.unit || value.units || /sensor|metric|temp|pressure|speed|status/i.test(String(name)))) {
+    streams.set(metric, { metric: metric.trim(), name: String(name || metric), unit: String(unit || ""), type: String(value.type || "number") });
+  }
+  Object.values(value).forEach((child) => collectTelemetryStreams(child, streams, depth + 1));
+  return [...streams.values()];
+}
+
+async function hydrateInstrumentMetadata(instrument) {
+  if (collectTelemetryStreams(instrument.metadata).length) return instrument;
+  const collection = await apiRequest({ pathAndQuery: "/api/dccollections/v1/user/devices" });
+  const match = instrumentRows(collection).find((candidate) => instrumentId(candidate) === instrumentId(instrument));
+  return match ? { ...instrument, ...match, metadata: { ...(instrument.metadata || {}), ...(match.metadata || {}) } } : instrument;
+}
+
+function setTelemetryRange(from, to) {
+  const localValue = (date) => {
+    const offset = date.getTimezoneOffset() * 60000;
+    return new Date(date.getTime() - offset).toISOString().slice(0, 16);
+  };
+  document.getElementById("telemetry-from").value = localValue(from);
+  document.getElementById("telemetry-to").value = localValue(to);
+}
+
+async function openTelemetryStreams(instrument) {
+  selectedTelemetryInstrument = await hydrateInstrumentMetadata(instrument);
+  selectedTelemetryStreams = collectTelemetryStreams(selectedTelemetryInstrument.metadata);
+  document.getElementById("telemetry-title").textContent = `${instrumentName(selectedTelemetryInstrument)} · telemetry streams`;
+  const container = document.getElementById("telemetry-streams");
+  container.replaceChildren();
+  if (!selectedTelemetryStreams.length) {
+    const empty = document.createElement("div");
+    empty.className = "empty-card";
+    empty.textContent = "Connect did not report telemetry stream definitions for this instrument.";
+    container.append(empty);
+  } else {
+    selectedTelemetryStreams.forEach((stream, index) => {
+      const label = document.createElement("label");
+      label.className = "telemetry-stream";
+      const input = document.createElement("input");
+      input.type = "checkbox";
+      input.value = stream.metric;
+      input.checked = index < 3;
+      const text = document.createElement("span");
+      text.textContent = stream.name;
+      const detail = document.createElement("small");
+      detail.textContent = [stream.metric, stream.unit].filter(Boolean).join(" · ");
+      text.append(detail);
+      label.append(input, text);
+      container.append(label);
+    });
+  }
+  const to = new Date();
+  setTelemetryRange(new Date(to.getTime() - 30 * 86400000), to);
+  document.getElementById("telemetry-summary").textContent = "No historical values requested.";
+  document.getElementById("telemetry-events").replaceChildren();
+  drawTelemetryChart([]);
+  telemetryPanel.hidden = false;
+  telemetryPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+}
+
+function selectedStreamDefinitions() {
+  const selected = new Set(Array.from(document.querySelectorAll("#telemetry-streams input:checked"), (input) => input.value));
+  return selectedTelemetryStreams.filter((stream) => selected.has(stream.metric));
+}
+
+function telemetryUtcRange() {
+  const from = new Date(document.getElementById("telemetry-from").value);
+  const to = new Date(document.getElementById("telemetry-to").value);
+  if (!Number.isFinite(from.getTime()) || !Number.isFinite(to.getTime()) || from >= to) throw new Error("Choose a valid date range with From earlier than To.");
+  return { from: from.toISOString().replace(/\.\d{3}Z$/, "Z"), to: to.toISOString().replace(/\.\d{3}Z$/, "Z") };
+}
+
+function drawTelemetryChart(series) {
+  const canvas = document.getElementById("telemetry-chart");
+  const context = canvas.getContext("2d");
+  context.clearRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = "#fff";
+  context.fillRect(0, 0, canvas.width, canvas.height);
+  const points = series.flatMap((entry) => entry.points);
+  if (!points.length) {
+    context.fillStyle = "#68717a";
+    context.font = "14px Segoe UI";
+    context.fillText("Request a selected time/value stream to draw historical telemetry.", 28, 48);
+    return;
+  }
+  const left = 62, right = 18, top = 38, bottom = 54;
+  const minX = Math.min(...points.map((point) => point.time));
+  const maxX = Math.max(...points.map((point) => point.time));
+  const minY = Math.min(...points.map((point) => point.value));
+  const maxY = Math.max(...points.map((point) => point.value));
+  const xScale = (value) => left + ((value - minX) / Math.max(1, maxX - minX)) * (canvas.width - left - right);
+  const yScale = (value) => top + (1 - (value - minY) / Math.max(1e-12, maxY - minY)) * (canvas.height - top - bottom);
+  context.strokeStyle = "#9ba5ae";
+  context.beginPath(); context.moveTo(left, top); context.lineTo(left, canvas.height - bottom); context.lineTo(canvas.width - right, canvas.height - bottom); context.stroke();
+  context.fillStyle = "#4f5962"; context.font = "11px Segoe UI";
+  context.fillText(maxY.toPrecision(5), 5, top + 4); context.fillText(minY.toPrecision(5), 5, canvas.height - bottom + 4);
+  context.fillText(new Date(minX).toLocaleString(), left, canvas.height - 22);
+  const endLabel = new Date(maxX).toLocaleString(); context.fillText(endLabel, Math.max(left, canvas.width - right - context.measureText(endLabel).width), canvas.height - 22);
+  const colours = ["#0878be", "#df3e43", "#218b52", "#8d55b5", "#c77700"];
+  series.forEach((entry, index) => {
+    context.strokeStyle = colours[index % colours.length]; context.lineWidth = 1.5; context.beginPath();
+    entry.points.forEach((point, pointIndex) => { const x = xScale(point.time), y = yScale(point.value); if (pointIndex === 0) context.moveTo(x, y); else context.lineTo(x, y); }); context.stroke();
+    context.fillStyle = colours[index % colours.length]; context.fillRect(left + index * 135, 12, 10, 3); context.fillText(`${entry.name}${entry.unit ? ` (${entry.unit})` : ""}`, left + 14 + index * 135, 17);
+  });
+}
+
+function renderTelemetryEvents(events) {
+  const container = document.getElementById("telemetry-events");
+  container.replaceChildren();
+  if (!events.length) return;
+  const title = document.createElement("h3"); title.textContent = `Events in range (${events.length})`; container.append(title);
+  events.forEach((event) => {
+    const parameters = event.eventParameters || {};
+    const row = document.createElement("div");
+    row.className = `telemetry-event ${String(event.eventKey || "").toLowerCase()}`;
+    row.textContent = [event.occurredAt, event.eventKey, parameters.shortDesc || parameters.description || parameters.type, parameters.state].filter(Boolean).join(" · ");
+    container.append(row);
+  });
+}
+
+async function loadTelemetryRange() {
+  if (!selectedTelemetryInstrument) throw new Error("Choose an instrument first.");
+  const streams = selectedStreamDefinitions();
+  if (!streams.length) throw new Error("Select at least one telemetry stream.");
+  const range = telemetryUtcRange();
+  const deviceId = instrumentId(selectedTelemetryInstrument);
+  const summary = document.getElementById("telemetry-summary");
+  summary.textContent = `Loading ${streams.length} selected stream${streams.length === 1 ? "" : "s"} and events…`;
+  const telemetry = await mapWithConcurrency(streams, 3, async (stream) => {
+    const response = await apiRequest({ pathAndQuery: `/api/let-csm-telemetry-data-api/v1/devices/${encodeURIComponent(deviceId)}/metrics/${encodeURIComponent(stream.metric)}/data?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}` });
+    const points = Object.entries(response?.records || {}).map(([timestamp, value]) => ({ time: Date.parse(timestamp), value: Number(value) })).filter((point) => Number.isFinite(point.time) && Number.isFinite(point.value));
+    return { ...stream, points };
+  });
+  let events = [];
+  try {
+    const response = await apiRequest({ pathAndQuery: `/api/let-csm-event/devices/${encodeURIComponent(deviceId)}/events?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}` });
+    events = Array.isArray(response) ? response : Array.isArray(response?.events) ? response.events : [];
+  } catch { /* Telemetry remains useful if event history is unavailable. */ }
+  drawTelemetryChart(telemetry);
+  renderTelemetryEvents(events);
+  const pointCount = telemetry.reduce((sum, stream) => sum + stream.points.length, 0);
+  summary.textContent = `${pointCount} time/value point${pointCount === 1 ? "" : "s"} across ${telemetry.length} stream${telemetry.length === 1 ? "" : "s"} · ${events.length} event${events.length === 1 ? "" : "s"} · ${range.from} to ${range.to}`;
+}
+
 async function connectBridge() {
   bridgeIndicator.className = "indicator";
   bridgeStatus.textContent = "Connecting to the browser bridge…";
@@ -226,6 +571,7 @@ async function connectBridge() {
     const hostLabel = officeHost || "browser preview";
     bridgeStatus.textContent = `ELN Light ${result.version} connected in ${hostLabel}.`;
     await refreshTransferStatus().catch(() => { transferPanel.hidden = true; });
+    await loadFavouriteInstruments();
   } catch (error) {
     bridgeIndicator.className = "indicator error";
     bridgeStatus.textContent = String(error.message || error);
@@ -727,18 +1073,59 @@ function clearSearch() {
 function assetRows(payload) {
   if (Array.isArray(payload)) return payload;
   if (!payload || typeof payload !== "object") return [];
-  for (const key of ["assetList", "assets", "children", "items", "content"]) {
+  for (const key of ["assetInfoList", "assetList", "assets", "children", "items", "content"]) {
     if (Array.isArray(payload[key])) return payload[key];
   }
   return [];
 }
 
+function folderTreeMatches(root) {
+  const matches = new Map();
+  const visit = (node) => {
+    if (!node || typeof node !== "object") return;
+    if (String(node.type || "").toUpperCase() === "FOLDER"
+        && String(node.name || "").trim() === SNAPSHOT_FOLDER_NAME
+        && node.assetId) {
+      matches.set(node.assetId, { assetId: node.assetId, name: SNAPSHOT_FOLDER_NAME, source: "storage-tree" });
+    }
+    for (const child of Array.isArray(node.children) ? node.children : []) visit(child);
+  };
+  visit(root);
+  return [...matches.values()];
+}
+
+async function discoverSnapshotFoldersFromTrees(onProgress = () => {}) {
+  onProgress("Finding storage roots…");
+  const rootPayload = await apiRequest({ pathAndQuery: "/dhap/dm/svc/api/v3/user/assets/" });
+  const roots = assetRows(rootPayload)
+    .filter((asset) => asset?.assetId && String(asset.type || "").toUpperCase() === "FOLDER")
+    .sort((left, right) => (Number(right.lastModified) || 0) - (Number(left.lastModified) || 0));
+  const personal = roots.filter((asset) => String(asset.assetId).startsWith("home:"));
+  const candidates = [...personal, ...roots]
+    .filter((asset, index, all) => all.findIndex((item) => item.assetId === asset.assetId) === index)
+    .slice(0, MAX_SNAPSHOT_ROOT_TREES);
+  const folders = new Map();
+  for (let index = 0; index < candidates.length && folders.size < MAX_SNAPSHOT_FOLDERS; index += 1) {
+    onProgress(`Checking storage ${index + 1}/${candidates.length}…`);
+    const safeRootId = encodeURIComponent(candidates[index].assetId).replace(/%3A/gi, ":");
+    const tree = await apiRequest({ pathAndQuery: `/dhap/dm/svc/api/v3/user/assets/${safeRootId}/tree` });
+    for (const folder of folderTreeMatches(tree)) folders.set(folder.assetId, folder);
+  }
+  return [...folders.values()];
+}
+
 async function loadDirectSnapshotAssets(onProgress = () => {}) {
   if (!snapshotFolderCache) {
-    onProgress("Finding folder…");
-    const folderSearch = await apiRequest({ pathAndQuery: `/dhap-search/api/v1/search?q=${encodeURIComponent(SNAPSHOT_FOLDER_NAME)}&count=100` });
-    snapshotDiscoverySeedRows = assetRows(folderSearch);
-    snapshotFolderCache = snapshotFoldersFromRows(snapshotDiscoverySeedRows);
+    snapshotFolderCache = await discoverSnapshotFoldersFromTrees(onProgress);
+
+    // Compatibility fallback for deployments where the storage-tree endpoint
+    // is unavailable or the target folder is outside the bounded recent roots.
+    if (snapshotFolderCache.length === 0) {
+      onProgress("Checking indexed folders…");
+      const folderSearch = await apiRequest({ pathAndQuery: `/dhap-search/api/v1/search?q=${encodeURIComponent(SNAPSHOT_FOLDER_NAME)}&count=100` });
+      snapshotDiscoverySeedRows = assetRows(folderSearch);
+      snapshotFolderCache = snapshotFoldersFromRows(snapshotDiscoverySeedRows);
+    }
 
     // Folder entities are not consistently returned by global search. An
     // older indexed snapshot still exposes its parent folder ID and visible
@@ -954,7 +1341,7 @@ function downloadTraceJson() {
   const blob = new Blob([JSON.stringify(importedEnvelope, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.eln-light-v0.7.6.6.json`; anchor.click();
+  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.eln-light-v0.7.7.0.json`; anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
@@ -963,6 +1350,24 @@ document.getElementById("refresh-transfer-status").addEventListener("click", () 
 document.getElementById("search-form").addEventListener("submit", searchAllAccessibleAssets);
 document.getElementById("clear-search").addEventListener("click", clearSearch);
 document.getElementById("show-snapshots").addEventListener("click", showAccessibleSnapshots);
+document.getElementById("open-instrument-list").addEventListener("click", () => openInstrumentList().catch((error) => showToast(String(error.message || error))));
+document.getElementById("close-instrument-list").addEventListener("click", () => { instrumentListPanel.hidden = true; });
+document.getElementById("previous-instruments").addEventListener("click", () => loadInstrumentPage(Math.max(0, instrumentPageIndex - 1)).catch((error) => showToast(String(error.message || error))));
+document.getElementById("next-instruments").addEventListener("click", () => {
+  if (instrumentNextPageKey) loadInstrumentPage(instrumentPageIndex + 1).catch((error) => showToast(String(error.message || error)));
+});
+instrumentFilter.addEventListener("input", renderInstrumentPage);
+instrumentOrder.addEventListener("change", renderInstrumentPage);
+document.getElementById("close-telemetry").addEventListener("click", () => { telemetryPanel.hidden = true; });
+document.getElementById("telemetry-open-connect").addEventListener("click", () => {
+  if (selectedTelemetryInstrument) openInstrumentInConnect(selectedTelemetryInstrument);
+});
+document.getElementById("telemetry-30-days").addEventListener("click", () => {
+  const to = new Date();
+  setTelemetryRange(new Date(to.getTime() - 30 * 86400000), to);
+  loadTelemetryRange().catch((error) => showToast(String(error.message || error)));
+});
+document.getElementById("telemetry-date-range").addEventListener("click", () => loadTelemetryRange().catch((error) => showToast(String(error.message || error))));
 resultOrder.addEventListener("change", reorderResults);
 function showResultsPage(page) {
   currentPage = page;
