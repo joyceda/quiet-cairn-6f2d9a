@@ -1,4 +1,4 @@
-/* Thermo Fisher Connect Office task pane | Version 0.8.0.2 | 2026-08-03 */
+/* Thermo Fisher Connect Office task pane | Version 0.8.0.3 | 2026-08-03 */
 :root {
   color: #24272d;
   font-family: "Segoe UI", Arial, sans-serif;
@@ -63,6 +63,7 @@ input, select { width: 100%; border: 1px solid #cbd1d8; border-radius: 5px; back
 .instrument-actions { display: flex; flex-wrap: wrap; gap: 7px; margin-top: 9px; }
 .instrument-actions button { padding: 7px 9px; font-size: 11px; }
 .instrument-list-panel { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 13px; }
+.instrument-load-status { margin: 0 0 10px; }
 .instrument-list-controls { display: grid; grid-template-columns: minmax(0,1fr) minmax(130px,.45fr); gap: 7px; margin-bottom: 10px; }
 .telemetry-streams { display: grid; gap: 6px; margin: 11px 0; }
 .telemetry-stream { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 8px; align-items: start; border: 1px solid var(--border); border-radius: 5px; padding: 8px; font-size: 11px; }

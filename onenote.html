@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- Thermo Fisher Connect Office task pane | Version 0.8.0.2 | 2026-08-03 -->
+<!-- Thermo Fisher Connect Office task pane | Version 0.8.0.3 | 2026-08-03 -->
 <html lang="en">
   <head>
     <meta charset="utf-8">
@@ -16,7 +16,7 @@
         <p class="eyebrow">THERMO FISHER CONNECT FOR ONENOTE</p>
         <h1>Connect scientific data</h1>
       </div>
-      <button id="developer-trigger" class="version" type="button" title="Thermo Fisher Connect version">v0.8.0.2</button>
+      <button id="developer-trigger" class="version" type="button" title="Thermo Fisher Connect version">v0.8.0.3</button>
     </header>
 
     <main>
@@ -76,12 +76,8 @@
               <option value="status">Status</option>
             </select>
           </div>
+          <p id="instrument-load-status" class="hint instrument-load-status" aria-live="polite">Select Open instrument list to load all accessible instruments.</p>
           <div id="instrument-list" class="instrument-grid" aria-live="polite"></div>
-          <nav id="instrument-pagination" class="pagination" aria-label="Instrument list pages">
-            <button id="previous-instruments" class="secondary" type="button">Previous</button>
-            <span id="instrument-page-status">Page 1</span>
-            <button id="next-instruments" class="secondary" type="button">Next</button>
-          </nav>
         </div>
       </section>
 

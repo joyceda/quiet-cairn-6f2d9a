@@ -1,6 +1,6 @@
 /**
  * Thermo Fisher Connect Office - Search, Viewer handoff, and scientific import controller
- * Version: 0.8.0.2
+ * Version: 0.8.0.3
  * Created: 2026-08-01
  *
  * Uses Chrome external messaging with the page-independent extension service
@@ -53,9 +53,10 @@ let writeConfirmationResolver = null;
 let favouritesLoaded = false;
 let instrumentListLoaded = false;
 let currentInstrumentRows = [];
-let instrumentPageIndex = 0;
-let instrumentPageCursors = [null];
-let instrumentNextPageKey = null;
+let instrumentListLoadingPromise = null;
+let instrumentRenderFrame = null;
+let activeInstrumentStatusRequests = 0;
+const instrumentStatusWaiters = [];
 let selectedTelemetryInstrument = null;
 let selectedTelemetryStreams = [];
 let telemetryHistory = null;
@@ -466,6 +467,7 @@ async function loadInstrumentStatus(instrument) {
 function renderInstrumentCard(instrument) {
   const card = document.createElement("article");
   card.className = "instrument-card";
+  card.dataset.deviceId = instrumentId(instrument);
   const status = instrument.__status || { overallStatus: "Unknown" };
   const label = instrumentStatusLabel(status);
   const statusClass = /alarm/i.test(label) ? "alarming" : /warn/i.test(label) ? "warning" : /normal/i.test(label) ? "normal" : "";
@@ -545,15 +547,19 @@ function filteredInstrumentRows() {
 }
 
 function renderInstrumentPage() {
-  renderInstrumentRows(instrumentListElement, filteredInstrumentRows(), "No instruments on this page match the filter.");
-  document.getElementById("instrument-page-status").textContent = `Page ${instrumentPageIndex + 1}`;
-  document.getElementById("previous-instruments").disabled = instrumentPageIndex === 0;
-  document.getElementById("next-instruments").disabled = !instrumentNextPageKey;
+  renderInstrumentRows(instrumentListElement, filteredInstrumentRows(), "No loaded instruments match the filter.");
 }
 
-async function loadInstrumentPage(pageIndex) {
-  const cursor = instrumentPageCursors[pageIndex] || null;
-  instrumentListElement.innerHTML = '<div class="empty-card">Loading this instrument page and its visible statuses…</div>';
+function scheduleInstrumentRender() {
+  if (instrumentRenderFrame !== null) return;
+  const schedule = globalThis.requestAnimationFrame || ((callback) => setTimeout(callback, 16));
+  instrumentRenderFrame = schedule(() => {
+    instrumentRenderFrame = null;
+    renderInstrumentPage();
+  });
+}
+
+async function fetchInstrumentPage(cursor = null) {
   let response;
   try {
     const query = cursor ? `?nextPageKey=${encodeURIComponent(cursor)}` : "";
@@ -562,20 +568,86 @@ async function loadInstrumentPage(pageIndex) {
     const query = cursor ? `&nextPageKey=${encodeURIComponent(cursor)}` : "";
     response = await apiRequest({ pathAndQuery: `/dconnect/api/v2/user/devicelist?type=All${query}` });
   }
-  currentInstrumentRows = await withVisibleStatuses(instrumentRows(response));
-  instrumentNextPageKey = response?.nextPageKey || null;
-  instrumentPageIndex = pageIndex;
-  if (instrumentNextPageKey) instrumentPageCursors[pageIndex + 1] = instrumentNextPageKey;
-  renderInstrumentPage();
+  return response;
+}
+
+function appendInstrumentRows(rows) {
+  const existing = new Map(currentInstrumentRows.map((instrument) => [instrumentId(instrument), instrument]));
+  const appended = [];
+  for (const row of rows) {
+    const deviceId = instrumentId(row);
+    if (!deviceId) continue;
+    if (existing.has(deviceId)) Object.assign(existing.get(deviceId), row);
+    else {
+      const instrument = { ...row };
+      existing.set(deviceId, instrument);
+      currentInstrumentRows.push(instrument);
+      appended.push(instrument);
+    }
+  }
+  return appended;
+}
+
+async function hydrateInstrumentStatuses(rows) {
+  await Promise.all(rows.map(async (instrument) => {
+    if (activeInstrumentStatusRequests >= 4) await new Promise((resolve) => instrumentStatusWaiters.push(resolve));
+    activeInstrumentStatusRequests += 1;
+    try {
+      instrument.__status = await loadInstrumentStatus(instrument);
+      scheduleInstrumentRender();
+    } finally {
+      activeInstrumentStatusRequests -= 1;
+      instrumentStatusWaiters.shift()?.();
+    }
+  }));
+}
+
+function nextInstrumentPageKey(response) {
+  return response?.nextPageKey || response?.pagination?.nextPageKey || response?.pageInfo?.nextPageKey || null;
+}
+
+async function loadAllInstruments() {
+  const progress = document.getElementById("instrument-load-status");
+  currentInstrumentRows = [];
+  instrumentListElement.innerHTML = '<div class="empty-card">Loading accessible instruments…</div>';
+  progress.textContent = "Loading instrument list…";
+  const seenCursors = new Set();
+  const statusTasks = [];
+  let cursor = null;
+  let pageCount = 0;
+  try {
+    do {
+      const response = await fetchInstrumentPage(cursor);
+      pageCount += 1;
+      const appended = appendInstrumentRows(instrumentRows(response));
+      renderInstrumentPage();
+      progress.textContent = `${currentInstrumentRows.length} instrument${currentInstrumentRows.length === 1 ? "" : "s"} loaded · retrieving statuses…`;
+      if (appended.length) statusTasks.push(hydrateInstrumentStatuses(appended));
+      const nextCursor = nextInstrumentPageKey(response);
+      if (!nextCursor || seenCursors.has(String(nextCursor))) break;
+      seenCursors.add(String(nextCursor));
+      cursor = nextCursor;
+    } while (pageCount < 250);
+    if (pageCount >= 250 && cursor) showToast("Instrument loading stopped at the 250-page safety limit.");
+    await Promise.allSettled(statusTasks);
+    renderInstrumentPage();
+    progress.textContent = `${currentInstrumentRows.length} accessible instrument${currentInstrumentRows.length === 1 ? "" : "s"} loaded with current status.`;
+    instrumentListLoaded = true;
+  } catch (error) {
+    progress.textContent = currentInstrumentRows.length
+      ? `${currentInstrumentRows.length} instruments loaded before Connect stopped returning pages.`
+      : "Instrument list unavailable.";
+    throw error;
+  }
 }
 
 async function openInstrumentList() {
   instrumentListPanel.hidden = false;
-  if (!instrumentListLoaded) {
-    await loadInstrumentPage(0);
-    instrumentListLoaded = true;
+  if (!instrumentListLoaded && !instrumentListLoadingPromise) {
+    instrumentListLoadingPromise = loadAllInstruments().finally(() => { instrumentListLoadingPromise = null; });
   }
   instrumentListPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+  await instrumentListLoadingPromise;
 }
 
 function collectTelemetryStreams(value, streams = new Map(), depth = 0) {
@@ -1782,10 +1854,6 @@ document.getElementById("clear-search").addEventListener("click", clearSearch);
 document.getElementById("show-snapshots").addEventListener("click", showAccessibleSnapshots);
 document.getElementById("open-instrument-list").addEventListener("click", () => openInstrumentList().catch((error) => showToast(String(error.message || error))));
 document.getElementById("close-instrument-list").addEventListener("click", () => { instrumentListPanel.hidden = true; });
-document.getElementById("previous-instruments").addEventListener("click", () => loadInstrumentPage(Math.max(0, instrumentPageIndex - 1)).catch((error) => showToast(String(error.message || error))));
-document.getElementById("next-instruments").addEventListener("click", () => {
-  if (instrumentNextPageKey) loadInstrumentPage(instrumentPageIndex + 1).catch((error) => showToast(String(error.message || error)));
-});
 instrumentFilter.addEventListener("input", renderInstrumentPage);
 instrumentOrder.addEventListener("change", renderInstrumentPage);
 document.getElementById("close-telemetry").addEventListener("click", () => { telemetryPanel.hidden = true; });
