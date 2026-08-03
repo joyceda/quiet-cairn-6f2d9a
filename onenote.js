@@ -1,6 +1,6 @@
 /**
- * ELN Light Office - Search, Viewer handoff, and scientific import controller
- * Version: 0.7.8.1
+ * Thermo Fisher Connect Office - Search, Viewer handoff, and scientific import controller
+ * Version: 0.8.0.0
  * Created: 2026-08-01
  *
  * Uses Chrome external messaging with the page-independent extension service
@@ -60,6 +60,8 @@ let selectedTelemetryInstrument = null;
 let selectedTelemetryStreams = [];
 let telemetryHistory = null;
 let uploadFolderCache = null;
+let uploadFoldersLoadingPromise = null;
+let developerClicks = [];
 const statusCache = new Map();
 
 const EXPORT_REMOVED_ACCESS_CONTEXT_KEY = /^(?:sharedwith.*|permissions?|permissionid|acl|access(?:role|right|rights|level)?|owner(?:pid|id|role|email|user|username)?|createdby.*|modifiedby.*|uploadedby.*|collaborators?|tenant(?:id)?|user(?:name|id|email)|email)$/i;
@@ -130,7 +132,7 @@ function finishWriteConfirmation(confirmed) {
 
 function extensionId() {
   const value = extensionIdInput.value.trim();
-  if (!/^[a-p]{32}$/.test(value)) throw new Error("Enter the 32-character ELN Light extension ID.");
+  if (!/^[a-p]{32}$/.test(value)) throw new Error("Enter the 32-character Thermo Fisher Connect Bridge extension ID.");
   return value;
 }
 
@@ -141,13 +143,13 @@ function sendExtensionMessage(message) {
   });
   return new Promise((resolve, reject) => {
     if (!globalThis.chrome?.runtime?.sendMessage) {
-      reject(new Error("Open this add-in in Chrome with ELN Light installed."));
+      reject(new Error("Open this add-in in Chrome with Thermo Fisher Connect Bridge installed."));
       return;
     }
     chrome.runtime.sendMessage(extensionId(), message, (response) => {
       const runtimeError = chrome.runtime.lastError;
       if (runtimeError) reject(new Error(runtimeError.message));
-      else if (!response?.ok) reject(new Error(response?.error || "ELN Light rejected the request."));
+      else if (!response?.ok) reject(new Error(response?.error || "Thermo Fisher Connect Bridge rejected the request."));
       else resolve(response);
     });
   });
@@ -292,6 +294,13 @@ function folderRowsFromTreePayload(payload) {
 }
 
 async function loadUploadDestinationFolders() {
+  if (uploadFoldersLoadingPromise) return uploadFoldersLoadingPromise;
+  uploadFoldersLoadingPromise = loadUploadDestinationFoldersInternal();
+  try { return await uploadFoldersLoadingPromise; }
+  finally { uploadFoldersLoadingPromise = null; }
+}
+
+async function loadUploadDestinationFoldersInternal() {
   const trigger = document.getElementById("load-upload-folders");
   trigger.disabled = true;
   trigger.textContent = "Loading…";
@@ -332,6 +341,14 @@ async function loadUploadDestinationFolders() {
     trigger.disabled = false;
     trigger.textContent = uploadFolderCache ? "Refresh destinations" : "Load destinations";
   }
+}
+
+function ensureUploadDestinationsLoaded() {
+  if (uploadFolderCache || uploadFoldersLoadingPromise) return;
+  loadUploadDestinationFolders().then(() => {
+    newFileDestination.focus();
+    showToast("Upload destinations are ready. Choose a folder.");
+  }).catch(() => {});
 }
 
 async function uploadNewFile() {
@@ -645,17 +662,18 @@ function telemetryUtcRange() {
   return { from: from.toISOString().replace(/\.\d{3}Z$/, "Z"), to: to.toISOString().replace(/\.\d{3}Z$/, "Z") };
 }
 
-function drawTelemetryChart(series) {
-  const canvas = document.getElementById("telemetry-chart");
+function drawTelemetryChart(series, options = {}) {
+  const canvas = options.canvas || document.getElementById("telemetry-chart");
   const context = canvas.getContext("2d");
-  const displayWidth = Math.max(320, Math.round(canvas.clientWidth || 720));
-  const displayHeight = Math.max(220, Math.round(displayWidth / 2));
-  const pixelRatio = Math.max(1, Number(globalThis.devicePixelRatio) || 1);
+  const displayWidth = options.displayWidth || Math.max(320, Math.round(canvas.clientWidth || 720));
+  const displayHeight = options.displayHeight || Math.max(220, Math.round(displayWidth / 2));
+  const pixelRatio = options.pixelRatio || Math.max(1, Number(globalThis.devicePixelRatio) || 1);
   if (canvas.width !== Math.round(displayWidth * pixelRatio) || canvas.height !== Math.round(displayHeight * pixelRatio)) {
     canvas.width = Math.round(displayWidth * pixelRatio);
     canvas.height = Math.round(displayHeight * pixelRatio);
   }
   context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  context.imageSmoothingEnabled = false;
   context.clearRect(0, 0, displayWidth, displayHeight);
   context.fillStyle = "#fff";
   context.fillRect(0, 0, displayWidth, displayHeight);
@@ -808,7 +826,7 @@ function exportTelemetryCsv() {
     const safeName = instrumentName(selectedTelemetryInstrument).replace(/[^a-z0-9._-]+/gi, "-");
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `${safeName}-telemetry-events-${telemetryHistory.range.from.slice(0, 10)}-to-${telemetryHistory.range.to.slice(0, 10)}-v0.7.8.1.csv`;
+    anchor.download = `${safeName}-telemetry-events-${telemetryHistory.range.from.slice(0, 10)}-to-${telemetryHistory.range.to.slice(0, 10)}-v0.8.0.0.csv`;
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (error) { showToast(String(error.message || error)); }
@@ -817,8 +835,10 @@ function exportTelemetryCsv() {
 async function insertTelemetryChart() {
   try {
     if (!telemetryHistory?.timeline?.rows.length) throw new Error("Request historical telemetry first.");
-    drawTelemetryChart(telemetryHistory.series);
-    const base64 = document.getElementById("telemetry-chart").toDataURL("image/png").split(",", 2)[1];
+    showToast("Generating a full-resolution telemetry chart…");
+    const exportCanvas = document.createElement("canvas");
+    drawTelemetryChart(telemetryHistory.series, { canvas: exportCanvas, displayWidth: 1600, displayHeight: 900, pixelRatio: 2 });
+    const base64 = exportCanvas.toDataURL("image/png").split(",", 2)[1];
     await setSelectedData(base64, Office.CoercionType.Image);
     showToast(`Telemetry chart inserted into ${officeHost || "Office"}.`);
   } catch (error) { showToast(String(error.message || error)); }
@@ -861,7 +881,7 @@ async function connectBridge() {
     const result = await sendExtensionMessage({ type: "ELN_LIGHT_DIRECT_PING" });
     bridgeIndicator.className = "indicator connected";
     const hostLabel = officeHost || "browser preview";
-    bridgeStatus.textContent = `ELN Light ${result.version} connected in ${hostLabel}.`;
+    bridgeStatus.textContent = `Thermo Fisher Connect Bridge ${result.version} connected in ${hostLabel}.`;
     await refreshTransferStatus().catch(() => { transferPanel.hidden = true; });
     await loadFavouriteInstruments();
   } catch (error) {
@@ -898,17 +918,24 @@ function dataConnectFolderUrl(asset) {
 async function openDataConnectFileContext(asset, trigger) {
   const originalLabel = trigger.textContent;
   trigger.disabled = true;
-  trigger.textContent = "Opening folder…";
+  trigger.textContent = "Opening file…";
   try {
-    let folderUrl = dataConnectFolderUrl(asset);
-    if (!folderUrl && asset?.assetId) {
+    if (!dataConnectFolderUrl(asset) && asset?.assetId) {
       const completeAsset = await apiRequest({ pathAndQuery: `/dhap/dmsvc/api/externaljs/v1/assets/${encodeURIComponent(asset.assetId)}` });
       Object.assign(asset, completeAsset);
-      folderUrl = dataConnectFolderUrl(asset);
     }
-    if (!folderUrl) throw new Error("Connect did not report the containing Data Storage folder for this file.");
-    openExternal(folderUrl);
-    showToast(`Opened ${asset.name || "the file"}'s Data Storage folder. Select the file there and choose View to launch Connect's native preview.`);
+    if (!dataConnectFolderUrl(asset)) throw new Error("Connect did not report the containing Data Storage folder for this file.");
+    const response = await sendExtensionMessage({
+      type: "ELN_LIGHT_OPEN_DATA_CONNECT_ASSET",
+      asset: {
+        assetId: asset.assetId,
+        name: asset.name,
+        parentAssetId: asset.parentAssetId || asset.parentFolderId,
+        parentFolderName: asset.parentFolderName || asset.folderName || asset.parentName || "Data Storage"
+      }
+    });
+    if (response.openResult?.viewerTriggered) showToast(`Opened ${asset.name || "the file"} in Connect's native viewer.`);
+    else showToast(`Opened the correct Data Storage folder, but Connect's View control could not be triggered automatically. Select ${asset.name || "the file"} and choose View.`);
   } catch (error) { showToast(String(error.message || error)); }
   finally { trigger.disabled = false; trigger.textContent = originalLabel; }
 }
@@ -961,7 +988,7 @@ function setSelectedData(data, coercionType) {
   }
   return new Promise((resolve, reject) => {
     if (!officeReady || !globalThis.Office?.context?.document?.setSelectedDataAsync) {
-      reject(new Error("Open ELN Light inside a supported Office document to insert content."));
+      reject(new Error("Open Thermo Fisher Connect inside a supported Office document to insert content."));
       return;
     }
     Office.context.document.setSelectedDataAsync(data, { coercionType }, (result) => {
@@ -1155,12 +1182,19 @@ function drawScientificAxes(context, canvas, margins, xStart, xEnd, yMinimum, yM
   context.fillStyle = "#4a535b"; context.fillText(labels.title, legendX + 38, 31);
 }
 
-function drawTracePreview(series, validated = true, branch = null) {
-  const canvas = document.getElementById("trace-preview");
+function drawTraceCanvas(canvas, series, validated = true, branch = null, options = {}) {
+  const renderScale = options.renderScale || 1;
+  const logicalCanvas = { width: options.logicalWidth || canvas.width, height: options.logicalHeight || canvas.height };
+  canvas.width = logicalCanvas.width * renderScale;
+  canvas.height = logicalCanvas.height * renderScale;
   const context = canvas.getContext("2d");
-  context.clearRect(0, 0, canvas.width, canvas.height);
-  context.fillStyle = "#fff"; context.fillRect(0, 0, canvas.width, canvas.height);
-  const sampled = Model.downsamplePairedSeries(series.x?.values, series.y?.values, 2000);
+  context.setTransform(renderScale, 0, 0, renderScale, 0, 0);
+  context.imageSmoothingEnabled = false;
+  context.clearRect(0, 0, logicalCanvas.width, logicalCanvas.height);
+  context.fillStyle = "#fff"; context.fillRect(0, 0, logicalCanvas.width, logicalCanvas.height);
+  const sampled = options.fullResolution
+    ? { x: Array.from(series.x?.values || []), y: Array.from(series.y?.values || []) }
+    : Model.downsamplePairedSeries(series.x?.values, series.y?.values, 2000);
   const x = sampled.x;
   const y = sampled.y;
   if (!validated || x.length < 2 || x.length !== y.length) {
@@ -1181,14 +1215,18 @@ function drawTracePreview(series, validated = true, branch = null) {
   const yPadding = Math.max(1e-12, (yExtent.maximum - yMinimum) * 0.05);
   const yMaximum = yExtent.maximum + yPadding;
   const ySpan = yMaximum - yMinimum || 1;
-  drawScientificAxes(context, canvas, margin, xStart, xEnd, yMinimum, yMaximum, traceAxisLabels(branch));
+  drawScientificAxes(context, logicalCanvas, margin, xStart, xEnd, yMinimum, yMaximum, traceAxisLabels(branch));
   context.strokeStyle = "#75cf4a"; context.lineWidth = 2.2; context.beginPath();
   x.forEach((value, index) => {
-    const px = margin.left + ((value - xStart) / xSpan) * (canvas.width - margin.left - margin.right);
-    const py = margin.top + (1 - (y[index] - yMinimum) / ySpan) * (canvas.height - margin.top - margin.bottom);
+    const px = margin.left + ((value - xStart) / xSpan) * (logicalCanvas.width - margin.left - margin.right);
+    const py = margin.top + (1 - (y[index] - yMinimum) / ySpan) * (logicalCanvas.height - margin.top - margin.bottom);
     if (index === 0) context.moveTo(px, py); else context.lineTo(px, py);
   });
   context.stroke();
+}
+
+function drawTracePreview(series, validated = true, branch = null) {
+  drawTraceCanvas(document.getElementById("trace-preview"), series, validated, branch, { logicalWidth: 1200, logicalHeight: 480 });
 }
 
 function arraysAreEquivalent(left, right) {
@@ -1369,8 +1407,8 @@ function renderAssetCard(asset) {
       nativeButton.title = "Open the native Data Storage viewer route reported by Connect.";
       actions.append(nativeButton);
     } else {
-      const folderButton = button("Open folder in Connect", () => openDataConnectFileContext(asset, folderButton), true);
-      folderButton.title = "Open the containing Data Storage folder; select this file there and choose View.";
+      const folderButton = button("View in Connect", () => openDataConnectFileContext(asset, folderButton), true);
+      folderButton.title = "Open the containing Data Storage folder and launch this file in Connect's native viewer.";
       actions.append(folderButton);
     }
   }
@@ -1378,7 +1416,7 @@ function renderAssetCard(asset) {
   const downloadButton = button(downloadLabel, () => downloadOriginalAsset(asset, downloadButton), true);
   actions.append(downloadButton);
   const uploadButton = button("Upload new version", () => uploadNewAssetVersion(asset, uploadButton), true);
-  uploadButton.title = "Select a file; ELN Light will verify write permission before uploading.";
+  uploadButton.title = "Select a file; Thermo Fisher Connect Bridge will verify write permission before uploading.";
   actions.append(uploadButton);
   actions.append(button("Insert file summary", () => insertMetadata(asset), true));
   appendFileDetailsAction(card, actions);
@@ -1628,7 +1666,7 @@ async function insertExcelRows(rows) {
     globalThis.ELNLightMockBridge.record("excel-rows", rows);
     return { rowIndex: 0, columnIndex: 0, rowCount: rows.length, columnCount: Math.max(1, ...rows.map((row) => row.length)) };
   }
-  if (!officeReady || officeHost !== "Excel" || !globalThis.Excel?.run) throw new Error("Open ELN Light inside Excel on the web to insert worksheet data.");
+  if (!officeReady || officeHost !== "Excel" || !globalThis.Excel?.run) throw new Error("Open Thermo Fisher Connect inside Excel on the web to insert worksheet data.");
   return Excel.run(async (context) => {
     const sheet = context.workbook.worksheets.getActiveWorksheet();
     const selected = context.workbook.getSelectedRange();
@@ -1695,12 +1733,12 @@ async function insertTraceChart() {
       const pointCount = Math.min(primary.x?.values.length || 0, primary.y?.values.length || 0);
       if (pointCount < 2) throw new Error("The selected trace has no plottable X/Y data.");
       if (globalThis.ELNLightMockBridge) {
-        globalThis.ELNLightMockBridge.record("excel-chart", { type: "XYScatterSmoothNoMarkers", pointCount, sourceColumns: ["X", "Y"] });
+        globalThis.ELNLightMockBridge.record("excel-chart", { type: "XYScatterLinesNoMarkers", pointCount, sourceColumns: ["X", "Y"] });
       } else {
         await Excel.run(async (context) => {
           const sheet = context.workbook.worksheets.getActiveWorksheet();
           const source = sheet.getRangeByIndexes(lastExcelTraceInsertion.rowIndex + 1, lastExcelTraceInsertion.columnIndex + 2, pointCount, 2);
-          const chart = sheet.charts.add(Excel.ChartType.xyscatterSmoothNoMarkers, source, Excel.ChartSeriesBy.columns);
+          const chart = sheet.charts.add(Excel.ChartType.xyscatterLinesNoMarkers, source, Excel.ChartSeriesBy.columns);
           chart.title.text = `${importedEnvelope.asset?.name || "Instrument file"} · ${importedEnvelope.selectedTrace?.name || "Primary trace"}`;
           chart.setPosition("G2", "N20");
           await context.sync();
@@ -1709,7 +1747,10 @@ async function insertTraceChart() {
       showToast("Selected trace plot inserted into Excel.");
       return;
     }
-    const base64 = document.getElementById("trace-preview").toDataURL("image/png").split(",", 2)[1];
+    showToast("Generating a full-resolution trace plot from every X/Y point…");
+    const exportCanvas = document.createElement("canvas");
+    drawTraceCanvas(exportCanvas, selectedState.series, true, branch, { logicalWidth: 1800, logicalHeight: 720, renderScale: 2, fullResolution: true });
+    const base64 = exportCanvas.toDataURL("image/png").split(",", 2)[1];
     await setSelectedData(base64, Office.CoercionType.Image);
     showToast(`Selected trace plot inserted into ${officeHost || "Office"}.`);
   } catch (error) { showToast(String(error.message || error)); }
@@ -1720,7 +1761,7 @@ function downloadTraceJson() {
   const blob = new Blob([JSON.stringify(importedEnvelope, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.eln-light-v0.7.8.1.json`; anchor.click();
+  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.thermo-fisher-connect-v0.8.0.0.json`; anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
@@ -1731,7 +1772,9 @@ document.getElementById("load-upload-folders").addEventListener("click", () => {
   uploadFolderCache = null;
   loadUploadDestinationFolders();
 });
-newFilePicker.addEventListener("change", refreshNewFileUploadAvailability);
+newFilePicker.addEventListener("change", () => { refreshNewFileUploadAvailability(); ensureUploadDestinationsLoaded(); });
+newFileDestination.addEventListener("pointerdown", ensureUploadDestinationsLoaded);
+newFileDestination.addEventListener("focus", ensureUploadDestinationsLoaded);
 newFileDestination.addEventListener("change", refreshNewFileUploadAvailability);
 uploadNewFileButton.addEventListener("click", uploadNewFile);
 document.getElementById("search-form").addEventListener("submit", searchAllAccessibleAssets);
@@ -1777,6 +1820,20 @@ document.getElementById("download-trace-json").addEventListener("click", downloa
 document.getElementById("cancel-write").addEventListener("click", () => finishWriteConfirmation(false));
 document.getElementById("confirm-write").addEventListener("click", () => finishWriteConfirmation(true));
 
+document.getElementById("developer-trigger").addEventListener("click", () => {
+  const now = Date.now();
+  developerClicks = developerClicks.filter((timestamp) => now - timestamp < 8000);
+  developerClicks.push(now);
+  if (developerClicks.length >= 7) {
+    document.querySelectorAll(".development-settings").forEach((element) => { element.hidden = false; });
+    showToast("Development connection tools enabled for this session.");
+    developerClicks = [];
+  }
+});
+if (new URLSearchParams(location.search).get("developer") === "1") {
+  document.querySelectorAll(".development-settings").forEach((element) => { element.hidden = false; });
+}
+
 if (globalThis.ResizeObserver) {
   let telemetryResizeFrame = null;
   new ResizeObserver(() => {
@@ -1789,8 +1846,8 @@ if (globalThis.ResizeObserver) {
 if (globalThis.ELNLightMockBridge) {
   officeHost = globalThis.ELNLightMockBridge.mode === "excel" ? "Excel" : globalThis.ELNLightMockBridge.mode === "word" ? "Word" : "OneNote";
   officeReady = true;
-  document.title = `ELN Light for ${officeHost}`;
-  document.querySelector(".eyebrow").textContent = `ELN LIGHT · ${officeHost.toUpperCase()} LOCAL VERIFICATION`;
+  document.title = `Thermo Fisher Connect for ${officeHost}`;
+  document.querySelector(".eyebrow").textContent = `THERMO FISHER CONNECT · ${officeHost.toUpperCase()} LOCAL VERIFICATION`;
   document.getElementById("demo-banner").hidden = false;
   connectBridge();
 } else if (globalThis.Office?.onReady) {
@@ -1803,8 +1860,8 @@ if (globalThis.ELNLightMockBridge) {
           ? "OneNote"
           : null;
     officeReady = officeHost !== null;
-    document.title = `ELN Light for ${officeHost || "Office"}`;
-    document.querySelector(".eyebrow").textContent = `ELN LIGHT · ${officeHost ? `${officeHost.toUpperCase()} ONLINE` : "OFFICE BROWSER PREVIEW"}`;
+    document.title = `Thermo Fisher Connect for ${officeHost || "Office"}`;
+    document.querySelector(".eyebrow").textContent = `THERMO FISHER CONNECT · ${officeHost ? `${officeHost.toUpperCase()} ONLINE` : "OFFICE BROWSER PREVIEW"}`;
     connectBridge();
   });
 } else connectBridge();

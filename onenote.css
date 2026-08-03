@@ -1,4 +1,4 @@
-/* ELN Light Office task pane | Version 0.7.8.1 | 2026-08-02 */
+/* Thermo Fisher Connect Office task pane | Version 0.8.0.0 | 2026-08-03 */
 :root {
   color: #24272d;
   font-family: "Segoe UI", Arial, sans-serif;
@@ -24,6 +24,7 @@ h1 { margin-bottom: 0; font-size: 23px; }
 h2 { margin-bottom: 0; font-size: 17px; }
 h3 { margin-bottom: 3px; font-size: 15px; overflow-wrap: anywhere; }
 .version, .count, .prepared-badge { border-radius: 999px; background: #edf5fb; padding: 5px 9px; color: #076aa7; font-size: 11px; font-weight: 800; }
+.version { border: 0; cursor: default; }
 main { display: grid; min-width: 0; gap: 14px; padding: 14px; }
 main > * { min-width: 0; max-width: 100%; }
 .demo-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 12px; border: 2px solid #c98000; border-radius: 7px; background: #fff4d6; padding: 12px 14px; color: #6f4900; font-size: 12px; }

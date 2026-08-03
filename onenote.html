@@ -1,22 +1,22 @@
 <!doctype html>
-<!-- ELN Light Office task pane | Version 0.7.8.1 | 2026-08-02 -->
+<!-- Thermo Fisher Connect Office task pane | Version 0.8.0.0 | 2026-08-03 -->
 <html lang="en">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="referrer" content="no-referrer">
     <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://appsforoffice.microsoft.com; connect-src 'self'; img-src 'self' data: blob:; style-src 'self'">
-    <title>ELN Light for OneNote</title>
+    <title>Thermo Fisher Connect for OneNote</title>
     <link rel="stylesheet" href="onenote.css">
     <script src="https://appsforoffice.microsoft.com/lib/1/hosted/office.js"></script>
   </head>
   <body>
     <header class="app-header">
       <div>
-        <p class="eyebrow">ELN LIGHT · ONENOTE ONLINE</p>
+        <p class="eyebrow">THERMO FISHER CONNECT · ONENOTE ONLINE</p>
         <h1>Connect scientific data</h1>
       </div>
-      <span class="version">v0.7.8.1</span>
+      <button id="developer-trigger" class="version" type="button" title="Thermo Fisher Connect version">v0.8.0.0</button>
     </header>
 
     <main>
@@ -45,8 +45,8 @@
         <label for="new-file-picker">Local file</label>
         <input id="new-file-picker" type="file">
         <label for="new-file-destination">Destination folder</label>
-        <select id="new-file-destination" disabled>
-          <option value="">Load destinations first</option>
+        <select id="new-file-destination">
+          <option value="">Choose destination — loads automatically</option>
         </select>
         <p id="upload-folder-status" class="hint">Folder names and paths are loaded only when requested and cached for this task-pane session.</p>
         <div class="action-row upload-actions">
@@ -171,7 +171,7 @@
         <p class="hint">Select a trace before inserting its plot or metadata. The JSON export contains the sanitized GAML hierarchy and every loaded X/Y/Z trace; it is not truncated. Word and OneNote data tables remain limited to 2,000 rows.</p>
       </section>
 
-      <details class="development-settings">
+      <details class="development-settings" hidden>
         <summary>Development connection</summary>
         <label for="extension-id">Chrome extension ID</label>
         <input id="extension-id" value="goajklkcfgbifhcaogdjcfejofddiibh" autocomplete="off">

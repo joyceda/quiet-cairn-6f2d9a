@@ -1,6 +1,6 @@
 /**
- * ELN Light OneNote - Pure asset and scientific-data model
- * Version: 0.7.8.1
+ * Thermo Fisher Connect Office - Pure asset and scientific-data model
+ * Version: 0.8.0.0
  * Created: 2026-08-01
  *
  * Contains deterministic UI decisions that can be tested without Office or
