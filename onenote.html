@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- ELN Light Office task pane | Version 0.7.8.0 | 2026-08-02 -->
+<!-- ELN Light Office task pane | Version 0.7.8.1 | 2026-08-02 -->
 <html lang="en">
   <head>
     <meta charset="utf-8">
@@ -16,7 +16,7 @@
         <p class="eyebrow">ELN LIGHT · ONENOTE ONLINE</p>
         <h1>Connect scientific data</h1>
       </div>
-      <span class="version">v0.7.8.0</span>
+      <span class="version">v0.7.8.1</span>
     </header>
 
     <main>
@@ -103,6 +103,12 @@
         </div>
         <p id="telemetry-summary" class="trace-summary" aria-live="polite"></p>
         <canvas id="telemetry-chart" width="720" height="360" aria-label="Historical instrument telemetry chart"></canvas>
+        <div class="action-row telemetry-output-actions">
+          <button id="telemetry-insert-table" type="button" disabled>Insert timeline table</button>
+          <button id="telemetry-export-csv" class="secondary" type="button" disabled>Export timeline CSV</button>
+          <button id="telemetry-insert-chart" class="secondary" type="button" disabled>Insert telemetry chart</button>
+        </div>
+        <div id="telemetry-table-container" class="telemetry-table-container" aria-live="polite"></div>
         <div id="telemetry-events" class="telemetry-events"></div>
       </section>
 
@@ -150,7 +156,7 @@
           <button id="close-import" class="link-button" type="button">Close</button>
         </div>
         <div id="trace-summary" class="trace-summary"></div>
-        <canvas id="trace-preview" width="720" height="360" aria-label="Selected scientific trace plot"></canvas>
+        <canvas id="trace-preview" width="1200" height="480" aria-label="Selected scientific trace plot with labelled axes and legend"></canvas>
         <pre id="trace-text" class="trace-text" aria-label="Selected trace scientific text">Select a trace to inspect its scientific metadata.</pre>
         <div class="trace-navigation">
           <h3>Trace hierarchy</h3>

@@ -1,6 +1,6 @@
 /**
  * ELN Light OneNote - Pure asset and scientific-data model
- * Version: 0.7.8.0
+ * Version: 0.7.8.1
  * Created: 2026-08-01
  *
  * Contains deterministic UI decisions that can be tested without Office or
@@ -134,6 +134,12 @@
     return /PDF/i.test(type) || /\.pdf$/i.test(name);
   }
 
+  function isTextAsset(asset) {
+    const type = String(asset?.type || "");
+    const name = String(asset?.name || "");
+    return /(?:^|:)\s*(?:TXT|TEXT|CSV|TSV|LOG)$/i.test(type) || /\.(?:txt|csv|tsv|log)$/i.test(name);
+  }
+
   function isInstrumentFileCandidate(asset) {
     const type = String(asset?.type || "");
     const name = String(asset?.name || "");
@@ -162,18 +168,54 @@
     return true;
   }
 
+  // Scores whether a numeric array behaves like a scientific coordinate axis.
+  // Chromatography time and spectroscopy wavenumber arrays may increase or
+  // decrease, but should not repeatedly reverse direction like a response
+  // signal. Flat duplicate points are ignored.
+  function coordinateMonotonicity(values) {
+    if (!Array.isArray(values) || values.length < 2) return 0;
+    let increases = 0;
+    let decreases = 0;
+    const sampleCount = Math.min(values.length, 2048);
+    let previous = values[0];
+    for (let sample = 1; sample < sampleCount; sample += 1) {
+      const index = Math.round((sample * (values.length - 1)) / (sampleCount - 1));
+      const value = values[index];
+      if (!Number.isFinite(previous) || !Number.isFinite(value)) { previous = value; continue; }
+      if (value > previous) increases += 1;
+      else if (value < previous) decreases += 1;
+      previous = value;
+    }
+    const directional = increases + decreases;
+    return directional ? Math.max(increases, decreases) / directional : 0;
+  }
+
   function primarySeries(trace) {
     const arrays = collectNumericArrays(trace);
     const xPattern = /\.(?:xdata|xvalues|abscissa|retentiontime|time)(?:\[|$)/i;
     const yPattern = /\.(?:ydata|yvalues|ordinate|intensity|response|signal)(?:\[|$)/i;
-    const x = arrays.find((entry) => xPattern.test(entry.path)) || arrays[0] || null;
+    // API payloads observed from Universal Viewer can contain nested arrays in
+    // which the first field named xdata is not the monotonic coordinate axis.
+    // Prefer coordinate behaviour over field order so a chromatogram is not
+    // accidentally drawn sideways with response on the horizontal axis.
+    const scored = arrays.map((entry) => ({ entry, monotonicity: coordinateMonotonicity(entry.values) }));
+    const x = [...scored].sort((left, right) => {
+      const score = (candidate) => (candidate.monotonicity >= 0.98 ? 200 : candidate.monotonicity * 25)
+        + (xPattern.test(candidate.entry.path) ? 30 : 0)
+        - (yPattern.test(candidate.entry.path) ? 20 : 0);
+      return score(right) - score(left);
+    })[0]?.entry || null;
     const compatible = (entry) => entry !== x
       && entry.values.length === x?.values.length
       && !numericArraysEquivalent(entry.values, x?.values);
-    const y = arrays.find((entry) => yPattern.test(entry.path) && compatible(entry))
-      || arrays.find(compatible) || null;
+    const y = scored.filter((candidate) => compatible(candidate.entry)).sort((left, right) => {
+      const score = (candidate) => (yPattern.test(candidate.entry.path) ? 50 : 0)
+        - (xPattern.test(candidate.entry.path) ? 15 : 0)
+        + ((1 - candidate.monotonicity) * 20);
+      return score(right) - score(left);
+    })[0]?.entry || null;
     const z = arrays.filter((entry) => /\.(?:zdata|zvalues|mass|mz)(?:\[|$)/i.test(entry.path));
-    return { x, y, z, arrays };
+    return { x, y, z, arrays, xMonotonicity: coordinateMonotonicity(x?.values) };
   }
 
   // Computes bounds without spreading a potentially instrument-sized array
@@ -226,6 +268,33 @@
     return output;
   }
 
+  function buildTelemetryTimeline(series, normalizedEvents) {
+    const streams = Array.isArray(series) ? series : [];
+    const rowByTime = new Map();
+    const rowFor = (time) => {
+      if (!rowByTime.has(time)) rowByTime.set(time, { time, values: Array(streams.length).fill(""), events: [], states: [] });
+      return rowByTime.get(time);
+    };
+    streams.forEach((stream, streamIndex) => {
+      for (const point of Array.isArray(stream?.points) ? stream.points : []) {
+        if (Number.isFinite(point?.time) && Number.isFinite(point?.value)) rowFor(point.time).values[streamIndex] = point.value;
+      }
+    });
+    const unknownEvents = [];
+    for (const event of Array.isArray(normalizedEvents) ? normalizedEvents : []) {
+      if (!Number.isFinite(event?.timestampMs) || event.timestampMs === Number.MAX_SAFE_INTEGER) { unknownEvents.push(event); continue; }
+      const row = rowFor(event.timestampMs);
+      row.events.push(`${event.category}: ${event.description}`);
+      if (event.state) row.states.push(event.state);
+    }
+    const headers = ["Date/time (UTC)", ...streams.map((stream) => `${stream.name}${stream.unit ? ` (${stream.unit})` : ""}`), "Event", "Event state"];
+    const rows = [...rowByTime.values()].sort((left, right) => left.time - right.time).map((row) => [
+      new Date(row.time).toISOString(), ...row.values, row.events.join(" | "), [...new Set(row.states)].join(" | ")
+    ]);
+    unknownEvents.forEach((event) => rows.push(["Not reported", ...Array(streams.length).fill(""), `${event.category}: ${event.description}`, event.state || ""]));
+    return { headers, rows };
+  }
+
   function formatBytes(value) {
     const bytes = Number(value);
     if (!Number.isFinite(bytes)) return "—";
@@ -234,5 +303,5 @@
     return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
   }
 
-  return { escapeHtml, flattenFolderTree, filterAssets, assetLocation, assetDateValue, sortAssets, scientificMetadata, viewerCapability, isImageAsset, isPdfAsset, isInstrumentFileCandidate, collectNumericArrays, numericArraysEquivalent, primarySeries, numericExtent, downsamplePairedSeries, importedBranches, flattenMetadata, formatBytes };
+  return { escapeHtml, flattenFolderTree, filterAssets, assetLocation, assetDateValue, sortAssets, scientificMetadata, viewerCapability, isImageAsset, isPdfAsset, isTextAsset, isInstrumentFileCandidate, collectNumericArrays, numericArraysEquivalent, coordinateMonotonicity, primarySeries, numericExtent, downsamplePairedSeries, importedBranches, flattenMetadata, buildTelemetryTimeline, formatBytes };
 });

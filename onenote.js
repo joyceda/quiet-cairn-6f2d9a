@@ -1,6 +1,6 @@
 /**
  * ELN Light Office - Search, Viewer handoff, and scientific import controller
- * Version: 0.7.8.0
+ * Version: 0.7.8.1
  * Created: 2026-08-01
  *
  * Uses Chrome external messaging with the page-independent extension service
@@ -58,6 +58,7 @@ let instrumentPageCursors = [null];
 let instrumentNextPageKey = null;
 let selectedTelemetryInstrument = null;
 let selectedTelemetryStreams = [];
+let telemetryHistory = null;
 let uploadFolderCache = null;
 const statusCache = new Map();
 
@@ -624,6 +625,9 @@ async function openTelemetryStreams(instrument) {
   setTelemetryRange(new Date(to.getTime() - 30 * 86400000), to);
   document.getElementById("telemetry-summary").textContent = "No historical values requested.";
   document.getElementById("telemetry-events").replaceChildren();
+  document.getElementById("telemetry-table-container").replaceChildren();
+  telemetryHistory = null;
+  setTelemetryOutputEnabled(false);
   drawTelemetryChart([]);
   telemetryPanel.hidden = false;
   telemetryPanel.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -662,7 +666,7 @@ function drawTelemetryChart(series) {
     context.fillText("Request a selected time/value stream to draw historical telemetry.", 28, 48);
     return;
   }
-  const left = 62, right = 18, top = 38, bottom = 54;
+  const left = 72, right = 18, top = 58, bottom = 68;
   const minX = Math.min(...points.map((point) => point.time));
   const maxX = Math.max(...points.map((point) => point.time));
   const minY = Math.min(...points.map((point) => point.value));
@@ -673,8 +677,20 @@ function drawTelemetryChart(series) {
   context.beginPath(); context.moveTo(left, top); context.lineTo(left, displayHeight - bottom); context.lineTo(displayWidth - right, displayHeight - bottom); context.stroke();
   context.fillStyle = "#4f5962"; context.font = "11px Segoe UI";
   context.fillText(maxY.toPrecision(5), 5, top + 4); context.fillText(minY.toPrecision(5), 5, displayHeight - bottom + 4);
-  context.fillText(new Date(minX).toLocaleString(), left, displayHeight - 22);
-  const endLabel = new Date(maxX).toLocaleString(); context.fillText(endLabel, Math.max(left, displayWidth - right - context.measureText(endLabel).width), displayHeight - 22);
+  const instrumentLabel = selectedTelemetryInstrument ? instrumentName(selectedTelemetryInstrument) : "Instrument";
+  context.font = "600 13px Segoe UI";
+  context.fillText(`${instrumentLabel} · telemetry history`, left, 20);
+  context.font = "11px Segoe UI";
+  context.fillText(new Date(minX).toLocaleString(), left, displayHeight - 34);
+  const endLabel = new Date(maxX).toLocaleString(); context.fillText(endLabel, Math.max(left, displayWidth - right - context.measureText(endLabel).width), displayHeight - 34);
+  const xTitle = "Date and time (local)";
+  context.fillText(xTitle, Math.max(left, left + (displayWidth - left - right - context.measureText(xTitle).width) / 2), displayHeight - 10);
+  context.save();
+  context.translate(14, top + (displayHeight - top - bottom) / 2);
+  context.rotate(-Math.PI / 2);
+  context.textAlign = "center";
+  context.fillText(series.every((entry) => entry.unit === series[0]?.unit) && series[0]?.unit ? `Reported value (${series[0].unit})` : "Reported value (see legend for units)", 0, 0);
+  context.restore();
   const colours = ["#0878be", "#df3e43", "#218b52", "#8d55b5", "#c77700"];
   series.forEach((entry, index) => {
     const intervals = entry.points.slice(1).map((point, pointIndex) => point.time - entry.points[pointIndex].time).filter((value) => value > 0).sort((a, b) => a - b);
@@ -686,8 +702,21 @@ function drawTelemetryChart(series) {
       const previous = entry.points[pointIndex - 1];
       if (pointIndex === 0 || (previous && point.time - previous.time > gapThreshold)) context.moveTo(x, y); else context.lineTo(x, y);
     }); context.stroke();
-    context.fillStyle = colours[index % colours.length]; context.fillRect(left + index * 135, 12, 10, 3); context.fillText(`${entry.name}${entry.unit ? ` (${entry.unit})` : ""}`, left + 14 + index * 135, 17);
+    const legendX = left + (index % 3) * Math.max(120, (displayWidth - left - right) / 3);
+    const legendY = 34 + Math.floor(index / 3) * 15;
+    context.fillStyle = colours[index % colours.length]; context.fillRect(legendX, legendY - 5, 10, 3); context.fillText(`${entry.name}${entry.unit ? ` (${entry.unit})` : ""}`, legendX + 14, legendY);
   });
+}
+
+function normalizeTelemetryEvent(event) {
+  const parameters = event?.eventParameters || {};
+  const timestamp = event?.occurredAt || event?.timestamp || parameters.firstLoggedAt || parameters.timestamp || parameters.recoveredAt || null;
+  const timestampMs = Date.parse(timestamp);
+  const category = String(event?.eventKey || event?.eventType || parameters.type || "EVENT");
+  const reportedValue = parameters.value ?? parameters.eventValue ?? parameters.reading ?? parameters.message;
+  const description = [parameters.shortDesc || parameters.description || parameters.type, reportedValue !== undefined ? `Value: ${reportedValue}` : null].filter(Boolean).join(" · ") || "No event description reported";
+  const state = String(parameters.state || event?.state || "");
+  return { event, parameters, timestamp, timestampMs: Number.isFinite(timestampMs) ? timestampMs : Number.MAX_SAFE_INTEGER, category, description, state };
 }
 
 function renderTelemetryEvents(events) {
@@ -695,13 +724,8 @@ function renderTelemetryEvents(events) {
   container.replaceChildren();
   if (!events.length) return;
   const title = document.createElement("h3"); title.textContent = `Events in range (${events.length})`; container.append(title);
-  const normalized = events.map((event) => {
-    const parameters = event.eventParameters || {};
-    const timestamp = event.occurredAt || event.timestamp || parameters.firstLoggedAt || parameters.timestamp || parameters.recoveredAt || null;
-    const timestampMs = Date.parse(timestamp);
-    return { event, parameters, timestamp, timestampMs: Number.isFinite(timestampMs) ? timestampMs : Number.MAX_SAFE_INTEGER };
-  }).sort((a, b) => a.timestampMs - b.timestampMs);
-  normalized.forEach(({ event, parameters, timestamp, timestampMs }) => {
+  const normalized = events.map(normalizeTelemetryEvent).sort((a, b) => a.timestampMs - b.timestampMs);
+  normalized.forEach(({ event, timestamp, timestampMs, category: eventCategory, description, state }) => {
     const row = document.createElement("div");
     row.className = `telemetry-event ${String(event.eventKey || "").toLowerCase()}`;
     const time = document.createElement("div");
@@ -713,15 +737,91 @@ function renderTelemetryEvents(events) {
     time.append(local, utc);
     const body = document.createElement("div");
     body.className = "telemetry-event-body";
-    const category = document.createElement("strong");
-    category.textContent = String(event.eventKey || event.eventType || parameters.type || "EVENT");
-    const description = document.createElement("span");
-    const reportedValue = parameters.value ?? parameters.eventValue ?? parameters.reading ?? parameters.message;
-    description.textContent = [parameters.shortDesc || parameters.description || parameters.type, reportedValue !== undefined ? `Value: ${reportedValue}` : null, parameters.state].filter(Boolean).join(" · ") || "No event description reported";
-    body.append(category, description);
+    const categoryElement = document.createElement("strong");
+    categoryElement.textContent = eventCategory;
+    const descriptionElement = document.createElement("span");
+    descriptionElement.textContent = [description, state].filter(Boolean).join(" · ");
+    body.append(categoryElement, descriptionElement);
     row.append(time, body);
     container.append(row);
   });
+}
+
+function setTelemetryOutputEnabled(enabled) {
+  for (const id of ["telemetry-insert-table", "telemetry-export-csv", "telemetry-insert-chart"]) document.getElementById(id).disabled = !enabled;
+}
+
+function renderTelemetryTimelineTable(timeline) {
+  const container = document.getElementById("telemetry-table-container");
+  container.replaceChildren();
+  if (!timeline?.rows.length) return;
+  const table = document.createElement("table");
+  table.className = "telemetry-table";
+  const head = document.createElement("thead");
+  const headingRow = document.createElement("tr");
+  timeline.headers.forEach((header) => { const cell = document.createElement("th"); cell.textContent = header; headingRow.append(cell); });
+  head.append(headingRow);
+  const body = document.createElement("tbody");
+  timeline.rows.slice(0, 250).forEach((values) => {
+    const row = document.createElement("tr");
+    if (values[values.length - 2]) row.className = "event-row";
+    values.forEach((value) => { const cell = document.createElement("td"); cell.textContent = value; row.append(cell); });
+    body.append(row);
+  });
+  table.append(head, body);
+  container.append(table);
+  if (timeline.rows.length > 250) {
+    const note = document.createElement("p"); note.className = "hint telemetry-table-note"; note.textContent = `Preview shows 250 of ${timeline.rows.length} timeline rows. Office insertion and CSV export retain all rows.`; container.append(note);
+  }
+}
+
+function telemetryTimelineHtml() {
+  if (!telemetryHistory?.timeline?.rows.length) throw new Error("Request historical telemetry first.");
+  const title = `${instrumentName(selectedTelemetryInstrument)} · telemetry and event timeline`;
+  const header = `<tr>${telemetryHistory.timeline.headers.map((value) => `<td><b>${Model.escapeHtml(value)}</b></td>`).join("")}</tr>`;
+  const rows = telemetryHistory.timeline.rows.map((values) => `<tr>${values.map((value) => `<td>${Model.escapeHtml(value)}</td>`).join("")}</tr>`).join("");
+  return `<h2>${Model.escapeHtml(title)}</h2><p><b>Range:</b> ${Model.escapeHtml(telemetryHistory.range.from)} to ${Model.escapeHtml(telemetryHistory.range.to)} UTC</p><table>${header}${rows}</table>`;
+}
+
+async function insertTelemetryTimeline() {
+  try {
+    if (!telemetryHistory?.timeline?.rows.length) throw new Error("Request historical telemetry first.");
+    const rows = [telemetryHistory.timeline.headers, ...telemetryHistory.timeline.rows];
+    if (officeHost === "Excel") await insertExcelRows(rows);
+    else await setSelectedData(telemetryTimelineHtml(), Office.CoercionType.Html);
+    showToast(`Telemetry and event timeline inserted into ${officeHost || "Office"}.`);
+  } catch (error) { showToast(String(error.message || error)); }
+}
+
+function csvCell(value) {
+  let text = String(value ?? "");
+  if (/^[=+@]/.test(text)) text = `'${text}`;
+  return /[",\r\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text;
+}
+
+function exportTelemetryCsv() {
+  try {
+    if (!telemetryHistory?.timeline?.rows.length) throw new Error("Request historical telemetry first.");
+    const csv = [telemetryHistory.timeline.headers, ...telemetryHistory.timeline.rows].map((row) => row.map(csvCell).join(",")).join("\r\n");
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    const safeName = instrumentName(selectedTelemetryInstrument).replace(/[^a-z0-9._-]+/gi, "-");
+    const anchor = document.createElement("a");
+    anchor.href = url;
+    anchor.download = `${safeName}-telemetry-events-${telemetryHistory.range.from.slice(0, 10)}-to-${telemetryHistory.range.to.slice(0, 10)}-v0.7.8.1.csv`;
+    anchor.click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  } catch (error) { showToast(String(error.message || error)); }
+}
+
+async function insertTelemetryChart() {
+  try {
+    if (!telemetryHistory?.timeline?.rows.length) throw new Error("Request historical telemetry first.");
+    drawTelemetryChart(telemetryHistory.series);
+    const base64 = document.getElementById("telemetry-chart").toDataURL("image/png").split(",", 2)[1];
+    await setSelectedData(base64, Office.CoercionType.Image);
+    showToast(`Telemetry chart inserted into ${officeHost || "Office"}.`);
+  } catch (error) { showToast(String(error.message || error)); }
 }
 
 async function loadTelemetryRange() {
@@ -731,6 +831,8 @@ async function loadTelemetryRange() {
   const range = telemetryUtcRange();
   const deviceId = instrumentId(selectedTelemetryInstrument);
   const summary = document.getElementById("telemetry-summary");
+  telemetryHistory = null;
+  setTelemetryOutputEnabled(false);
   summary.textContent = `Loading ${streams.length} selected stream${streams.length === 1 ? "" : "s"} and events…`;
   const telemetry = await mapWithConcurrency(streams, 3, async (stream) => {
     const response = await apiRequest({ pathAndQuery: `/api/let-csm-telemetry-data-api/v1/devices/${encodeURIComponent(deviceId)}/metrics/${encodeURIComponent(stream.metric)}/data?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}` });
@@ -744,6 +846,10 @@ async function loadTelemetryRange() {
   } catch { /* Telemetry remains useful if event history is unavailable. */ }
   drawTelemetryChart(telemetry);
   renderTelemetryEvents(events);
+  const timeline = Model.buildTelemetryTimeline(telemetry, events.map(normalizeTelemetryEvent));
+  telemetryHistory = { instrument: selectedTelemetryInstrument, range, series: telemetry, events, timeline };
+  renderTelemetryTimelineTable(timeline);
+  setTelemetryOutputEnabled(timeline.rows.length > 0);
   const pointCount = telemetry.reduce((sum, stream) => sum + stream.points.length, 0);
   summary.textContent = `${pointCount} time/value point${pointCount === 1 ? "" : "s"} across ${telemetry.length} stream${telemetry.length === 1 ? "" : "s"} · ${events.length} event${events.length === 1 ? "" : "s"} · ${range.from} to ${range.to}`;
 }
@@ -781,18 +887,28 @@ function observedNativeViewUrl(asset) {
   return null;
 }
 
-async function openNativePreview(asset, trigger) {
+function dataConnectFolderUrl(asset) {
+  const folderId = String(asset?.parentAssetId || asset?.parentFolderId || "");
+  if (!folderId) return null;
+  const pathParts = String(asset?.parentPath || "").split("/").map((part) => part.trim()).filter(Boolean);
+  const folderName = String(asset?.parentFolderName || asset?.folderName || asset?.parentName || pathParts.at(-1) || "Data Storage");
+  return `https://apps.thermofisher.com/apps/dc/#/dataconnect?folderId=${encodeURIComponent(folderId)}&folderName=${encodeURIComponent(folderName)}`;
+}
+
+async function openDataConnectFileContext(asset, trigger) {
   const originalLabel = trigger.textContent;
   trigger.disabled = true;
-  trigger.textContent = "Finding preview…";
+  trigger.textContent = "Opening folder…";
   try {
-    let nativeViewUrl = observedNativeViewUrl(asset);
-    if (!nativeViewUrl && asset?.assetId) {
+    let folderUrl = dataConnectFolderUrl(asset);
+    if (!folderUrl && asset?.assetId) {
       const completeAsset = await apiRequest({ pathAndQuery: `/dhap/dmsvc/api/externaljs/v1/assets/${encodeURIComponent(asset.assetId)}` });
-      nativeViewUrl = observedNativeViewUrl(completeAsset);
+      Object.assign(asset, completeAsset);
+      folderUrl = dataConnectFolderUrl(asset);
     }
-    if (!nativeViewUrl) throw new Error("Connect did not return a native preview link for this asset. Download the original instead.");
-    openExternal(nativeViewUrl);
+    if (!folderUrl) throw new Error("Connect did not report the containing Data Storage folder for this file.");
+    openExternal(folderUrl);
+    showToast(`Opened ${asset.name || "the file"}'s Data Storage folder. Select the file there and choose View to launch Connect's native preview.`);
   } catch (error) { showToast(String(error.message || error)); }
   finally { trigger.disabled = false; trigger.textContent = originalLabel; }
 }
@@ -833,8 +949,8 @@ function scientistRows(asset) {
 function assetMetadataHtml(asset) {
   const rows = scientistRows(asset);
   rows.push(["Thermo Fisher asset ID", asset.assetId]);
-  const nativeViewUrl = (Model.isImageAsset(asset) || Model.isPdfAsset(asset)) ? observedNativeViewUrl(asset) : null;
-  rows.push(["Connect link", nativeViewUrl || (Model.viewerCapability(asset).eligible ? viewerUrl(asset) : "Native view route not reported by search")]);
+  const nativeViewUrl = (Model.isImageAsset(asset) || Model.isPdfAsset(asset) || Model.isTextAsset(asset)) ? observedNativeViewUrl(asset) : null;
+  rows.push(["Connect link", nativeViewUrl || dataConnectFolderUrl(asset) || (Model.viewerCapability(asset).eligible ? viewerUrl(asset) : "Data Storage location not reported")]);
   return `<h2>${Model.escapeHtml(asset.name || "Scientific asset")}</h2><table>${rows.map(([key, value]) => `<tr><td><b>${Model.escapeHtml(key)}</b></td><td>${key === "Connect link" && String(value).startsWith("https://") ? `<a href="${Model.escapeHtml(value)}">Open in Thermo Fisher Connect</a>` : Model.escapeHtml(value ?? "—")}</td></tr>`).join("")}</table>`;
 }
 
@@ -978,10 +1094,72 @@ async function uploadNewAssetVersion(asset, trigger) {
   picker.click();
 }
 
-function drawTracePreview(series, validated = true) {
+function traceAxisLabels(branch) {
+  const searchable = [branch?.technique, branch?.label, ...(branch?.path || []), importedEnvelope?.asset?.name]
+    .filter(Boolean).join(" ").toLowerCase();
+  const metadata = Model.flattenMetadata({ coordinates: branch?.coordinates, metadata: branch?.metadata, node: branch?.node });
+  const valueFor = (pattern) => metadata.find((entry) => pattern.test(entry.path))?.value;
+  const xUnit = valueFor(/(?:x|abscissa|time|retention).*(?:unit|label)|(?:unit|label).*(?:x|abscissa|time|retention)/i);
+  const yUnit = valueFor(/(?:y|ordinate|response|signal|intensity).*(?:unit|label)|(?:unit|label).*(?:y|ordinate|response|signal|intensity)/i);
+  const chromatography = /chromat|injection|\bgc\b|\blc\b|atlas/.test(searchable);
+  const massSpectrometry = /mass spect|\bms\b|mass-to-charge/.test(searchable);
+  const spectroscopy = /infrared|\bir\b|raman|spectrum|spectroscop/.test(searchable);
+  return {
+    x: String(xUnit || (chromatography ? "Seconds" : massSpectrometry ? "m/z" : spectroscopy ? "Wavenumber (cm⁻¹)" : "X coordinate")),
+    y: String(yUnit || (chromatography ? "Millivolts" : massSpectrometry ? "Intensity" : "Response")),
+    title: String(branch?.label || importedEnvelope?.selectedTrace?.name || "Scientific trace")
+  };
+}
+
+function traceTick(value, span) {
+  const magnitude = Math.abs(span);
+  if (magnitude >= 10000 || (magnitude > 0 && magnitude < 0.01)) return Number(value).toExponential(2);
+  if (magnitude >= 100) return Number(value).toFixed(0);
+  if (magnitude >= 10) return Number(value).toFixed(1);
+  return Number(value).toFixed(2);
+}
+
+function drawScientificAxes(context, canvas, margins, xStart, xEnd, yMinimum, yMaximum, labels) {
+  const width = canvas.width - margins.left - margins.right;
+  const height = canvas.height - margins.top - margins.bottom;
+  context.strokeStyle = "#e7ebee";
+  context.lineWidth = 1;
+  context.fillStyle = "#4f5962";
+  context.font = "18px Segoe UI";
+  for (let index = 0; index <= 5; index += 1) {
+    const fraction = index / 5;
+    const px = margins.left + fraction * width;
+    const py = margins.top + fraction * height;
+    context.beginPath(); context.moveTo(px, margins.top); context.lineTo(px, margins.top + height); context.stroke();
+    context.beginPath(); context.moveTo(margins.left, py); context.lineTo(margins.left + width, py); context.stroke();
+    const xValue = xStart + fraction * (xEnd - xStart);
+    const yValue = yMaximum - fraction * (yMaximum - yMinimum);
+    context.textAlign = "center"; context.fillText(traceTick(xValue, xEnd - xStart), px, margins.top + height + 29);
+    context.textAlign = "right"; context.fillText(traceTick(yValue, yMaximum - yMinimum), margins.left - 12, py + 6);
+  }
+  context.strokeStyle = "#737c84";
+  context.lineWidth = 1.5;
+  context.beginPath(); context.moveTo(margins.left, margins.top); context.lineTo(margins.left, margins.top + height); context.lineTo(margins.left + width, margins.top + height); context.stroke();
+  context.fillStyle = "#303840";
+  context.font = "600 21px Segoe UI";
+  context.textAlign = "center";
+  context.fillText(labels.x, margins.left + width / 2, canvas.height - 13);
+  context.save(); context.translate(24, margins.top + height / 2); context.rotate(-Math.PI / 2); context.fillText(labels.y, 0, 0); context.restore();
+  context.font = "700 23px Segoe UI";
+  context.textAlign = "left";
+  context.fillText("Trace View", margins.left, 29);
+  context.font = "18px Segoe UI";
+  context.strokeStyle = "#75cf4a"; context.lineWidth = 3;
+  const legendX = Math.max(margins.left + width * 0.68, margins.left + 20);
+  context.beginPath(); context.moveTo(legendX, 25); context.lineTo(legendX + 28, 25); context.stroke();
+  context.fillStyle = "#4a535b"; context.fillText(labels.title, legendX + 38, 31);
+}
+
+function drawTracePreview(series, validated = true, branch = null) {
   const canvas = document.getElementById("trace-preview");
   const context = canvas.getContext("2d");
   context.clearRect(0, 0, canvas.width, canvas.height);
+  context.fillStyle = "#fff"; context.fillRect(0, 0, canvas.width, canvas.height);
   const sampled = Model.downsamplePairedSeries(series.x?.values, series.y?.values, 2000);
   const x = sampled.x;
   const y = sampled.y;
@@ -991,21 +1169,23 @@ function drawTracePreview(series, validated = true) {
     context.fillText("Select a trace with a validated X/Y pair.", 30, 180);
     return;
   }
-  const margin = { top: 22, right: 18, bottom: 32, left: 48 };
+  const margin = { top: 54, right: 28, bottom: 68, left: 92 };
   const xExtent = Model.numericExtent(x);
   const yExtent = Model.numericExtent(y);
   if (!xExtent || !yExtent) return;
-  const xMin = xExtent.minimum, xMax = xExtent.maximum, yMin = yExtent.minimum, yMax = yExtent.maximum;
-  const xSpan = xMax - xMin || 1, ySpan = yMax - yMin || 1;
-  context.strokeStyle = "#e2e6ea";
-  for (let index = 0; index <= 4; index += 1) {
-    const py = margin.top + ((canvas.height - margin.top - margin.bottom) * index) / 4;
-    context.beginPath(); context.moveTo(margin.left, py); context.lineTo(canvas.width - margin.right, py); context.stroke();
-  }
-  context.strokeStyle = "#0878be"; context.lineWidth = 2; context.beginPath();
+  // Respect the natural GAML coordinate direction. Chromatography normally
+  // increases left-to-right; descending spectroscopy axes remain descending.
+  const xStart = x[0], xEnd = x[x.length - 1];
+  const xSpan = xEnd - xStart || xExtent.maximum - xExtent.minimum || 1;
+  const yMinimum = yExtent.minimum >= 0 ? 0 : yExtent.minimum;
+  const yPadding = Math.max(1e-12, (yExtent.maximum - yMinimum) * 0.05);
+  const yMaximum = yExtent.maximum + yPadding;
+  const ySpan = yMaximum - yMinimum || 1;
+  drawScientificAxes(context, canvas, margin, xStart, xEnd, yMinimum, yMaximum, traceAxisLabels(branch));
+  context.strokeStyle = "#75cf4a"; context.lineWidth = 2.2; context.beginPath();
   x.forEach((value, index) => {
-    const px = margin.left + ((value - xMin) / xSpan) * (canvas.width - margin.left - margin.right);
-    const py = margin.top + (1 - (y[index] - yMin) / ySpan) * (canvas.height - margin.top - margin.bottom);
+    const px = margin.left + ((value - xStart) / xSpan) * (canvas.width - margin.left - margin.right);
+    const py = margin.top + (1 - (y[index] - yMinimum) / ySpan) * (canvas.height - margin.top - margin.bottom);
     if (index === 0) context.moveTo(px, py); else context.lineTo(px, py);
   });
   context.stroke();
@@ -1066,7 +1246,7 @@ function selectTraceBranch(index) {
     parameterAssociation: "selected-gaml-trace",
     path: branch.path || []
   };
-  drawTracePreview(state.series, state.valid);
+  drawTracePreview(state.series, state.valid, branch);
   document.getElementById("trace-text").textContent = traceScientificText(branch, state);
   document.getElementById("insert-trace-chart").disabled = !state.valid;
   document.getElementById("insert-trace-data").disabled = state.pointCount === 0;
@@ -1183,10 +1363,16 @@ function renderAssetCard(asset) {
     const imageButton = button("Load image", () => loadImageAsset(asset, card, actions, imageButton));
     actions.append(imageButton);
   }
-  if (Model.isImageAsset(asset) || Model.isPdfAsset(asset)) {
-    const previewButton = button("Preview in Connect", () => openNativePreview(asset, previewButton), true);
-    previewButton.title = nativeViewUrl ? "Open Connect's native preview and annotation view." : "Load complete asset metadata, then open Connect's native preview.";
-    actions.append(previewButton);
+  if (Model.isImageAsset(asset) || Model.isPdfAsset(asset) || Model.isTextAsset(asset)) {
+    if (nativeViewUrl) {
+      const nativeButton = button("View in Connect", () => openExternal(nativeViewUrl), true);
+      nativeButton.title = "Open the native Data Storage viewer route reported by Connect.";
+      actions.append(nativeButton);
+    } else {
+      const folderButton = button("Open folder in Connect", () => openDataConnectFileContext(asset, folderButton), true);
+      folderButton.title = "Open the containing Data Storage folder; select this file there and choose View.";
+      actions.append(folderButton);
+    }
   }
   const downloadLabel = Model.isPdfAsset(asset) ? "Download PDF" : "Download original";
   const downloadButton = button(downloadLabel, () => downloadOriginalAsset(asset, downloadButton), true);
@@ -1534,7 +1720,7 @@ function downloadTraceJson() {
   const blob = new Blob([JSON.stringify(importedEnvelope, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.eln-light-v0.7.8.0.json`; anchor.click();
+  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.eln-light-v0.7.8.1.json`; anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
@@ -1569,6 +1755,9 @@ document.getElementById("telemetry-30-days").addEventListener("click", () => {
   loadTelemetryRange().catch((error) => showToast(String(error.message || error)));
 });
 document.getElementById("telemetry-date-range").addEventListener("click", () => loadTelemetryRange().catch((error) => showToast(String(error.message || error))));
+document.getElementById("telemetry-insert-table").addEventListener("click", insertTelemetryTimeline);
+document.getElementById("telemetry-export-csv").addEventListener("click", exportTelemetryCsv);
+document.getElementById("telemetry-insert-chart").addEventListener("click", insertTelemetryChart);
 resultOrder.addEventListener("change", reorderResults);
 function showResultsPage(page) {
   currentPage = page;
@@ -1587,6 +1776,15 @@ document.getElementById("insert-trace-chart").addEventListener("click", insertTr
 document.getElementById("download-trace-json").addEventListener("click", downloadTraceJson);
 document.getElementById("cancel-write").addEventListener("click", () => finishWriteConfirmation(false));
 document.getElementById("confirm-write").addEventListener("click", () => finishWriteConfirmation(true));
+
+if (globalThis.ResizeObserver) {
+  let telemetryResizeFrame = null;
+  new ResizeObserver(() => {
+    if (!telemetryHistory?.series || telemetryPanel.hidden) return;
+    cancelAnimationFrame(telemetryResizeFrame);
+    telemetryResizeFrame = requestAnimationFrame(() => drawTelemetryChart(telemetryHistory.series));
+  }).observe(telemetryPanel);
+}
 
 if (globalThis.ELNLightMockBridge) {
   officeHost = globalThis.ELNLightMockBridge.mode === "excel" ? "Excel" : globalThis.ELNLightMockBridge.mode === "word" ? "Word" : "OneNote";

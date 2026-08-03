@@ -1,4 +1,4 @@
-/* ELN Light Office task pane | Version 0.7.8.0 | 2026-08-02 */
+/* ELN Light Office task pane | Version 0.7.8.1 | 2026-08-02 */
 :root {
   color: #24272d;
   font-family: "Segoe UI", Arial, sans-serif;
@@ -9,6 +9,7 @@
   --muted: #656b74;
 }
 * { box-sizing: border-box; }
+html, body { max-width: 100%; overflow-x: hidden; }
 [hidden] { display: none !important; }
 body { margin: 0; min-width: 300px; background: #f5f7f9; }
 button, input, select { font: inherit; }
@@ -23,7 +24,8 @@ h1 { margin-bottom: 0; font-size: 23px; }
 h2 { margin-bottom: 0; font-size: 17px; }
 h3 { margin-bottom: 3px; font-size: 15px; overflow-wrap: anywhere; }
 .version, .count, .prepared-badge { border-radius: 999px; background: #edf5fb; padding: 5px 9px; color: #076aa7; font-size: 11px; font-weight: 800; }
-main { display: grid; gap: 14px; padding: 14px; }
+main { display: grid; min-width: 0; gap: 14px; padding: 14px; }
+main > * { min-width: 0; max-width: 100%; }
 .demo-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 12px; border: 2px solid #c98000; border-radius: 7px; background: #fff4d6; padding: 12px 14px; color: #6f4900; font-size: 12px; }
 .demo-banner strong { letter-spacing: .06em; }
 .demo-banner code { border-radius: 3px; background: #fff; padding: 2px 4px; }
@@ -67,7 +69,14 @@ input, select { width: 100%; border: 1px solid #cbd1d8; border-radius: 5px; back
 .telemetry-stream small { display: block; margin-top: 2px; color: var(--muted); }
 .telemetry-range { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 6px 9px; align-items: center; margin: 10px 0; }
 .telemetry-range label { margin: 0; }
-.telemetry-panel canvas { width: 100%; height: auto; margin-top: 10px; border: 1px solid var(--border); border-radius: 5px; background: #fff; }
+.telemetry-panel { width: 100%; min-width: 0; overflow: hidden; }
+.telemetry-panel canvas { display: block; width: 100%; max-width: 100%; height: auto; margin-top: 10px; border: 1px solid var(--border); border-radius: 5px; background: #fff; }
+.telemetry-output-actions { margin-top: 10px; }
+.telemetry-table-container { max-width: 100%; max-height: 280px; margin-top: 10px; overflow: auto; border: 1px solid var(--border); border-radius: 5px; }
+.telemetry-table { width: max-content; min-width: 100%; border-collapse: collapse; background: #fff; font-size: 10px; }
+.telemetry-table th, .telemetry-table td { border-bottom: 1px solid #e5e8eb; border-right: 1px solid #eef0f2; padding: 6px 8px; text-align: left; white-space: nowrap; }
+.telemetry-table th { position: sticky; top: 0; z-index: 1; background: #edf5fb; color: #31546a; }
+.telemetry-table tr.event-row td { background: #fff8e8; }
 .telemetry-events { display: grid; gap: 5px; max-height: 220px; margin-top: 10px; overflow: auto; }
 .telemetry-event { display: grid; grid-template-columns: minmax(150px,.45fr) minmax(0,1fr); gap: 10px; border-left: 3px solid #8c99a4; background: #f7f9fa; padding: 8px 10px; font-size: 10px; line-height: 1.4; }
 .telemetry-event-time strong, .telemetry-event-time small, .telemetry-event-body strong, .telemetry-event-body span { display: block; }
