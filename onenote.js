@@ -1,6 +1,6 @@
 /**
  * ELN Light Office - Search, Viewer handoff, and scientific import controller
- * Version: 0.7.7.3
+ * Version: 0.7.8.0
  * Created: 2026-08-01
  *
  * Uses Chrome external messaging with the page-independent extension service
@@ -29,6 +29,10 @@ const instrumentListElement = document.getElementById("instrument-list");
 const instrumentFilter = document.getElementById("instrument-filter");
 const instrumentOrder = document.getElementById("instrument-order");
 const telemetryPanel = document.getElementById("telemetry-panel");
+const newFilePicker = document.getElementById("new-file-picker");
+const newFileDestination = document.getElementById("new-file-destination");
+const uploadFolderStatus = document.getElementById("upload-folder-status");
+const uploadNewFileButton = document.getElementById("upload-new-file");
 let officeReady = false;
 let officeHost = null;
 let currentSearchAssets = [];
@@ -54,6 +58,7 @@ let instrumentPageCursors = [null];
 let instrumentNextPageKey = null;
 let selectedTelemetryInstrument = null;
 let selectedTelemetryStreams = [];
+let uploadFolderCache = null;
 const statusCache = new Map();
 
 const EXPORT_REMOVED_ACCESS_CONTEXT_KEY = /^(?:sharedwith.*|permissions?|permissionid|acl|access(?:role|right|rights|level)?|owner(?:pid|id|role|email|user|username)?|createdby.*|modifiedby.*|uploadedby.*|collaborators?|tenant(?:id)?|user(?:name|id|email)|email)$/i;
@@ -105,9 +110,12 @@ async function refreshTransferStatus() {
   return response.transferStatus;
 }
 
-function requestWriteConfirmation(message) {
+function requestWriteConfirmation(message, options = {}) {
   if (writeConfirmationResolver) writeConfirmationResolver(false);
+  document.getElementById("write-confirmation-title").textContent = options.title || "Confirm Connect upload";
   document.getElementById("write-confirmation-text").textContent = message;
+  document.getElementById("write-confirmation-hint").textContent = options.hint || "This creates a version-controlled asset in Connect.";
+  document.getElementById("confirm-write").textContent = options.confirmLabel || "Confirm upload";
   document.getElementById("write-confirmation").hidden = false;
   return new Promise((resolve) => { writeConfirmationResolver = resolve; });
 }
@@ -237,6 +245,117 @@ async function uploadFileAsMultipartVersion(asset, file) {
   });
   renderTransferStatus(completed.transferStatus);
   return completed;
+}
+
+async function uploadFileAsNewMultipartAsset(folder, file) {
+  const initiated = await sendExtensionMessage({
+    type: "ELN_LIGHT_MULTIPART_INIT_FILE",
+    confirmWrite: true,
+    upload: {
+      parentAssetId: folder.assetId,
+      fileName: file.name,
+      contentType: file.type || "application/octet-stream",
+      byteLength: file.size
+    }
+  });
+  renderTransferStatus(initiated.transferStatus);
+  const { transferId, partSize, totalParts } = initiated.multipart;
+  const partNumbers = Array.from({ length: totalParts }, (_, index) => index + 1);
+  await mapWithConcurrency(partNumbers, 3, async (partNumber) => {
+    const start = (partNumber - 1) * partSize;
+    const end = Math.min(file.size, start + partSize);
+    const partBytes = new Uint8Array(await file.slice(start, end).arrayBuffer());
+    const response = await sendExtensionMessage({
+      type: "ELN_LIGHT_MULTIPART_UPLOAD_PART",
+      part: { transferId, partNumber, bodyBase64: bytesToBase64(partBytes) }
+    });
+    renderTransferStatus(response.transferStatus);
+    return response.partResult;
+  });
+  const completed = await sendExtensionMessage({
+    type: "ELN_LIGHT_MULTIPART_COMPLETE_FILE",
+    multipart: { transferId }
+  });
+  renderTransferStatus(completed.transferStatus);
+  return completed;
+}
+
+function refreshNewFileUploadAvailability() {
+  const selected = newFileDestination.selectedOptions[0];
+  uploadNewFileButton.disabled = !newFilePicker.files?.[0] || !selected?.value || selected.disabled;
+}
+
+function folderRowsFromTreePayload(payload) {
+  const roots = Array.isArray(payload) ? payload : [payload];
+  return roots.flatMap((root) => Model.flattenFolderTree(root));
+}
+
+async function loadUploadDestinationFolders() {
+  const trigger = document.getElementById("load-upload-folders");
+  trigger.disabled = true;
+  trigger.textContent = "Loading…";
+  uploadFolderStatus.textContent = "Loading Connect storage roots. Large accounts can take about 30 seconds on first use…";
+  try {
+    if (!uploadFolderCache) {
+      const rootPayload = await apiRequest({ pathAndQuery: "/dhap/dm/svc/api/v3/user/assets/" });
+      const roots = assetRows(rootPayload).filter((asset) => asset?.assetId && String(asset.type || "").toUpperCase() === "FOLDER");
+      const folderMaps = await mapWithConcurrency(roots, 2, async (root, index) => {
+        uploadFolderStatus.textContent = `Loading destination tree ${index + 1}/${roots.length}…`;
+        const safeRootId = encodeURIComponent(root.assetId).replace(/%3A/gi, ":");
+        const tree = await apiRequest({ pathAndQuery: `/dhap/dm/svc/api/v3/user/assets/${safeRootId}/tree` });
+        const rows = folderRowsFromTreePayload(tree);
+        if (!rows.some((row) => row.assetId === root.assetId)) {
+          rows.unshift(...Model.flattenFolderTree({ ...root, children: [] }));
+        }
+        return rows;
+      });
+      const deduplicated = new Map();
+      for (const row of folderMaps.flat()) if (row.assetId && !deduplicated.has(row.assetId)) deduplicated.set(row.assetId, row);
+      uploadFolderCache = [...deduplicated.values()].sort((left, right) => left.path.localeCompare(right.path, undefined, { sensitivity: "base" }));
+    }
+    newFileDestination.replaceChildren(new Option("Choose a destination folder", ""));
+    for (const folder of uploadFolderCache) {
+      const option = new Option(`${"  ".repeat(Math.min(folder.depth, 8))}${folder.path}`, folder.assetId);
+      option.disabled = folder.writable === false;
+      if (option.disabled) option.textContent += " — read only";
+      newFileDestination.append(option);
+    }
+    newFileDestination.disabled = uploadFolderCache.length === 0;
+    const writableCount = uploadFolderCache.filter((folder) => folder.writable !== false).length;
+    uploadFolderStatus.textContent = `${uploadFolderCache.length} folders loaded; ${writableCount} accept uploads according to the permissions returned by Connect.`;
+    refreshNewFileUploadAvailability();
+  } catch (error) {
+    uploadFolderStatus.textContent = `Destination folders unavailable: ${String(error.message || error)}`;
+    showToast(String(error.message || error));
+  } finally {
+    trigger.disabled = false;
+    trigger.textContent = uploadFolderCache ? "Refresh destinations" : "Load destinations";
+  }
+}
+
+async function uploadNewFile() {
+  const file = newFilePicker.files?.[0];
+  const folder = uploadFolderCache?.find((candidate) => candidate.assetId === newFileDestination.value);
+  if (!file || !folder || folder.writable === false) { showToast("Choose a local file and a writable destination folder."); return; }
+  const confirmed = await requestWriteConfirmation(
+    `Create ${file.name} (${Model.formatBytes(file.size)}) in ${folder.path}?`,
+    {
+      title: "Upload a new Connect file?",
+      hint: "This creates a new version-controlled asset. It does not replace any existing file.",
+      confirmLabel: "Upload new file"
+    }
+  );
+  if (!confirmed) return;
+  uploadNewFileButton.disabled = true;
+  try {
+    const completed = await uploadFileAsNewMultipartAsset(folder, file);
+    const result = completed.uploadResult;
+    showToast(`Created ${result.fileName} as Connect asset ${result.assetId}, version ${result.assetVersion}.`);
+    newFilePicker.value = "";
+  } catch (error) {
+    if (error?.transferStatus) renderTransferStatus(error.transferStatus);
+    showToast(String(error.message || error));
+  } finally { refreshNewFileUploadAvailability(); }
 }
 
 async function apiRequest({ method = "GET", pathAndQuery, body = null }) {
@@ -837,7 +956,14 @@ async function uploadNewAssetVersion(asset, trigger) {
       const resolvedPermissions = Array.isArray(writableAsset.permissions) ? writableAsset.permissions.map((permission) => String(permission).toLowerCase()) : [];
       if (!resolvedPermissions.includes("write")) throw new Error("Connect did not report permission to upload a new version of this asset.");
       Object.assign(asset, writableAsset);
-      const confirmed = await requestWriteConfirmation(`Upload ${file.name} (${Model.formatBytes(file.size)}) as a multipart new version of ${asset.name}?`);
+      const confirmed = await requestWriteConfirmation(
+        `Upload ${file.name} (${Model.formatBytes(file.size)}) as a multipart new version of ${asset.name}?`,
+        {
+          title: "Upload a new asset version?",
+          hint: "This creates a new version in Connect. Existing versions remain in the asset history.",
+          confirmLabel: "Upload new version"
+        }
+      );
       if (!confirmed) return;
       const response = await uploadFileAsMultipartVersion(asset, file);
       asset.assetVersion = response.uploadResult.assetVersion || asset.assetVersion;
@@ -1408,13 +1534,20 @@ function downloadTraceJson() {
   const blob = new Blob([JSON.stringify(importedEnvelope, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.eln-light-v0.7.7.3.json`; anchor.click();
+  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.eln-light-v0.7.8.0.json`; anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 document.getElementById("reconnect").addEventListener("click", connectBridge);
 connectSignInButton.addEventListener("click", openConnectLogin);
 document.getElementById("refresh-transfer-status").addEventListener("click", () => refreshTransferStatus().catch((error) => showToast(String(error.message || error))));
+document.getElementById("load-upload-folders").addEventListener("click", () => {
+  uploadFolderCache = null;
+  loadUploadDestinationFolders();
+});
+newFilePicker.addEventListener("change", refreshNewFileUploadAvailability);
+newFileDestination.addEventListener("change", refreshNewFileUploadAvailability);
+uploadNewFileButton.addEventListener("click", uploadNewFile);
 document.getElementById("search-form").addEventListener("submit", searchAllAccessibleAssets);
 document.getElementById("clear-search").addEventListener("click", clearSearch);
 document.getElementById("show-snapshots").addEventListener("click", showAccessibleSnapshots);

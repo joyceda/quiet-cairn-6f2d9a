@@ -1,6 +1,6 @@
 /**
  * ELN Light OneNote - Pure asset and scientific-data model
- * Version: 0.7.7.3
+ * Version: 0.7.8.0
  * Created: 2026-08-01
  *
  * Contains deterministic UI decisions that can be tested without Office or
@@ -28,10 +28,17 @@
 
   function flattenFolderTree(root) {
     const rows = [];
-    const visit = (node, depth = 0) => {
+    const visit = (node, depth = 0, ancestors = []) => {
       if (!node || typeof node !== "object") return;
-      if (String(node.type || "").toUpperCase() === "FOLDER") rows.push({ assetId: node.assetId, name: node.name || "Folder", depth });
-      if (Array.isArray(node.children)) node.children.forEach((child) => visit(child, depth + 1));
+      const isFolder = String(node.type || "").toUpperCase() === "FOLDER";
+      const name = String(node.name || "Folder");
+      const path = isFolder ? [...ancestors, name] : ancestors;
+      if (isFolder && node.assetId) {
+        const permissions = Array.isArray(node.permissions) ? node.permissions.map((value) => String(value).toLowerCase()) : [];
+        const writable = permissions.length === 0 || permissions.some((value) => /^(?:import|write|upload|create)$/.test(value));
+        rows.push({ assetId: node.assetId, name, path: path.join(" / "), depth, writable });
+      }
+      if (Array.isArray(node.children)) node.children.forEach((child) => visit(child, depth + (isFolder ? 1 : 0), path));
     };
     visit(root);
     return rows;

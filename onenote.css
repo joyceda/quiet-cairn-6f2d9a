@@ -1,4 +1,4 @@
-/* ELN Light Office task pane | Version 0.7.7.3 | 2026-08-02 */
+/* ELN Light Office task pane | Version 0.7.8.0 | 2026-08-02 */
 :root {
   color: #24272d;
   font-family: "Segoe UI", Arial, sans-serif;
@@ -27,13 +27,15 @@ main { display: grid; gap: 14px; padding: 14px; }
 .demo-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 7px 12px; border: 2px solid #c98000; border-radius: 7px; background: #fff4d6; padding: 12px 14px; color: #6f4900; font-size: 12px; }
 .demo-banner strong { letter-spacing: .06em; }
 .demo-banner code { border-radius: 3px; background: #fff; padding: 2px 4px; }
-.connection-bar, .transfer-status, .instruments-panel, .telemetry-panel, .search-panel, .results-panel, .import-panel, .development-settings { border: 1px solid var(--border); border-radius: 7px; background: #fff; padding: 14px; box-shadow: 0 2px 8px rgba(20,32,46,.04); }
+.connection-bar, .transfer-status, .upload-panel, .instruments-panel, .telemetry-panel, .search-panel, .results-panel, .import-panel, .development-settings { border: 1px solid var(--border); border-radius: 7px; background: #fff; padding: 14px; box-shadow: 0 2px 8px rgba(20,32,46,.04); }
 .connection-bar { display: flex; align-items: center; gap: 8px; color: var(--muted); font-size: 12px; }
 .connection-bar .link-button { margin-left: auto; }
 .transfer-status { display: flex; align-items: flex-start; justify-content: space-between; gap: 10px; color: var(--muted); font-size: 12px; }
 .transfer-status p { margin-bottom: 0; line-height: 1.45; overflow-wrap: anywhere; }
 .transfer-status[data-state="completed"] { border-color: #8bc89d; }
 .transfer-status[data-state="failed"] { border-color: #df9b9f; background: #fff8f8; }
+.upload-actions { justify-content: flex-end; margin-top: 12px; }
+.upload-panel select option:disabled { color: #999; }
 .indicator { width: 9px; height: 9px; border-radius: 50%; background: #d49a13; }
 .indicator.connected { background: #249447; }
 .indicator.error { background: #ca2b30; }

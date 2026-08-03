@@ -1,5 +1,5 @@
 <!doctype html>
-<!-- ELN Light Office task pane | Version 0.7.7.3 | 2026-08-02 -->
+<!-- ELN Light Office task pane | Version 0.7.8.0 | 2026-08-02 -->
 <html lang="en">
   <head>
     <meta charset="utf-8">
@@ -16,7 +16,7 @@
         <p class="eyebrow">ELN LIGHT · ONENOTE ONLINE</p>
         <h1>Connect scientific data</h1>
       </div>
-      <span class="version">v0.7.7.3</span>
+      <span class="version">v0.7.8.0</span>
     </header>
 
     <main>
@@ -34,6 +34,24 @@
       <section id="transfer-status-panel" class="transfer-status" data-state="idle" aria-live="polite">
         <div><p class="step">Last file transfer</p><p id="transfer-status-text">No file transfer has been attempted since the extension started.</p></div>
         <button id="refresh-transfer-status" class="link-button" type="button">Refresh status</button>
+      </section>
+
+      <section class="upload-panel" aria-labelledby="new-file-title">
+        <div class="section-heading">
+          <div><p class="step">Connect write</p><h2 id="new-file-title">Upload a new file</h2></div>
+          <button id="load-upload-folders" class="secondary" type="button">Load destinations</button>
+        </div>
+        <p class="hint">Choose a local file and a readable Connect folder. This creates a new version-controlled asset using multipart transfer.</p>
+        <label for="new-file-picker">Local file</label>
+        <input id="new-file-picker" type="file">
+        <label for="new-file-destination">Destination folder</label>
+        <select id="new-file-destination" disabled>
+          <option value="">Load destinations first</option>
+        </select>
+        <p id="upload-folder-status" class="hint">Folder names and paths are loaded only when requested and cached for this task-pane session.</p>
+        <div class="action-row upload-actions">
+          <button id="upload-new-file" type="button" disabled>Upload new file</button>
+        </div>
       </section>
 
       <section class="instruments-panel" aria-labelledby="instruments-title">
@@ -177,12 +195,12 @@
     <section id="write-confirmation" class="confirmation-overlay" role="dialog" aria-modal="true" aria-labelledby="write-confirmation-title" hidden>
       <div class="confirmation-card">
         <p class="step">Confirm Connect write</p>
-        <h2 id="write-confirmation-title">Upload a new asset version?</h2>
+        <h2 id="write-confirmation-title">Confirm Connect upload</h2>
         <p id="write-confirmation-text"></p>
-        <p class="hint">This creates a new version in Connect. Existing versions remain in the asset history.</p>
+        <p id="write-confirmation-hint" class="hint">This creates a version-controlled asset in Connect.</p>
         <div class="action-row confirmation-actions">
           <button id="cancel-write" class="secondary" type="button">Cancel</button>
-          <button id="confirm-write" type="button">Upload new version</button>
+          <button id="confirm-write" type="button">Confirm upload</button>
         </div>
       </div>
     </section>
