@@ -1,6 +1,6 @@
 /**
  * Thermo Fisher Connect Office - Search, Viewer handoff, and scientific import controller
- * Version: 0.8.0.4
+ * Version: 0.8.0.5
  * Created: 2026-08-01
  *
  * Uses Chrome external messaging with the page-independent extension service
@@ -618,35 +618,36 @@ async function loadAllInstruments() {
   try {
     // Connect's Instrument Center obtains the complete accessible collection
     // in one request. Prefer that native route so tiles appear as quickly as
-    // they do in Connect; retain the paginated Device Connect route below as
-    // a compatibility fallback for accounts where collections is unavailable.
+    // they do in Connect; merge the paginated Device Connect route below to
+    // include devices contributed by other collections or account contexts.
     try {
       const collection = await apiRequest({ pathAndQuery: "/api/dccollections/v1/user/devices" });
       const collectionRows = appendInstrumentRows(instrumentRows(collection));
       if (collectionRows.length) {
         renderInstrumentPage();
         progress.textContent = `${currentInstrumentRows.length} instrument${currentInstrumentRows.length === 1 ? "" : "s"} loaded · retrieving statuses…`;
-        await hydrateInstrumentStatuses(collectionRows);
-        renderInstrumentPage();
-        progress.textContent = `${currentInstrumentRows.length} accessible instrument${currentInstrumentRows.length === 1 ? "" : "s"} loaded with current status.`;
-        instrumentListLoaded = true;
-        return;
+        statusTasks.push(hydrateInstrumentStatuses(collectionRows));
       }
     } catch {
       progress.textContent = "Connect's instrument collection was unavailable; trying the compatibility list…";
     }
-    do {
-      const response = await fetchInstrumentPage(cursor);
-      pageCount += 1;
-      const appended = appendInstrumentRows(instrumentRows(response));
-      renderInstrumentPage();
-      progress.textContent = `${currentInstrumentRows.length} instrument${currentInstrumentRows.length === 1 ? "" : "s"} loaded · retrieving statuses…`;
-      if (appended.length) statusTasks.push(hydrateInstrumentStatuses(appended));
-      const nextCursor = nextInstrumentPageKey(response);
-      if (!nextCursor || seenCursors.has(String(nextCursor))) break;
-      seenCursors.add(String(nextCursor));
-      cursor = nextCursor;
-    } while (pageCount < 250);
+    try {
+      do {
+        const response = await fetchInstrumentPage(cursor);
+        pageCount += 1;
+        const appended = appendInstrumentRows(instrumentRows(response));
+        renderInstrumentPage();
+        progress.textContent = `${currentInstrumentRows.length} instrument${currentInstrumentRows.length === 1 ? "" : "s"} loaded · checking for additional devices and retrieving statuses…`;
+        if (appended.length) statusTasks.push(hydrateInstrumentStatuses(appended));
+        const nextCursor = nextInstrumentPageKey(response);
+        if (!nextCursor || seenCursors.has(String(nextCursor))) break;
+        seenCursors.add(String(nextCursor));
+        cursor = nextCursor;
+      } while (pageCount < 250);
+    } catch (error) {
+      if (!currentInstrumentRows.length) throw error;
+      showToast("The native instrument collection loaded, but Connect's additional-device list was unavailable.");
+    }
     if (pageCount >= 250 && cursor) showToast("Instrument loading stopped at the 250-page safety limit.");
     await Promise.allSettled(statusTasks);
     renderInstrumentPage();
