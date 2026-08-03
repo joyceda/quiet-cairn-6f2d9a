@@ -1,6 +1,6 @@
 /**
  * ELN Light Office - Search, Viewer handoff, and scientific import controller
- * Version: 0.7.7.0
+ * Version: 0.7.7.1
  * Created: 2026-08-01
  *
  * Uses Chrome external messaging with the page-independent extension service
@@ -529,11 +529,31 @@ function renderTelemetryEvents(events) {
   container.replaceChildren();
   if (!events.length) return;
   const title = document.createElement("h3"); title.textContent = `Events in range (${events.length})`; container.append(title);
-  events.forEach((event) => {
+  const normalized = events.map((event) => {
     const parameters = event.eventParameters || {};
+    const timestamp = event.occurredAt || event.timestamp || parameters.firstLoggedAt || parameters.timestamp || parameters.recoveredAt || null;
+    const timestampMs = Date.parse(timestamp);
+    return { event, parameters, timestamp, timestampMs: Number.isFinite(timestampMs) ? timestampMs : Number.MAX_SAFE_INTEGER };
+  }).sort((a, b) => a.timestampMs - b.timestampMs);
+  normalized.forEach(({ event, parameters, timestamp, timestampMs }) => {
     const row = document.createElement("div");
     row.className = `telemetry-event ${String(event.eventKey || "").toLowerCase()}`;
-    row.textContent = [event.occurredAt, event.eventKey, parameters.shortDesc || parameters.description || parameters.type, parameters.state].filter(Boolean).join(" · ");
+    const time = document.createElement("div");
+    time.className = "telemetry-event-time";
+    const local = document.createElement("strong");
+    local.textContent = Number.isFinite(timestampMs) ? new Date(timestampMs).toLocaleString() : "Date and time not reported";
+    const utc = document.createElement("small");
+    utc.textContent = timestamp ? `UTC ${timestamp}` : "No source timestamp";
+    time.append(local, utc);
+    const body = document.createElement("div");
+    body.className = "telemetry-event-body";
+    const category = document.createElement("strong");
+    category.textContent = String(event.eventKey || event.eventType || parameters.type || "EVENT");
+    const description = document.createElement("span");
+    const reportedValue = parameters.value ?? parameters.eventValue ?? parameters.reading ?? parameters.message;
+    description.textContent = [parameters.shortDesc || parameters.description || parameters.type, reportedValue !== undefined ? `Value: ${reportedValue}` : null, parameters.state].filter(Boolean).join(" · ") || "No event description reported";
+    body.append(category, description);
+    row.append(time, body);
     container.append(row);
   });
 }
@@ -1341,7 +1361,7 @@ function downloadTraceJson() {
   const blob = new Blob([JSON.stringify(importedEnvelope, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.eln-light-v0.7.7.0.json`; anchor.click();
+  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.eln-light-v0.7.7.1.json`; anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
