@@ -1,6 +1,6 @@
 /**
  * ELN Light Office - Search, Viewer handoff, and scientific import controller
- * Version: 0.7.7.1
+ * Version: 0.7.7.2
  * Created: 2026-08-01
  *
  * Uses Chrome external messaging with the page-independent extension service
@@ -493,9 +493,17 @@ function telemetryUtcRange() {
 function drawTelemetryChart(series) {
   const canvas = document.getElementById("telemetry-chart");
   const context = canvas.getContext("2d");
-  context.clearRect(0, 0, canvas.width, canvas.height);
+  const displayWidth = Math.max(320, Math.round(canvas.clientWidth || 720));
+  const displayHeight = Math.max(220, Math.round(displayWidth / 2));
+  const pixelRatio = Math.max(1, Number(globalThis.devicePixelRatio) || 1);
+  if (canvas.width !== Math.round(displayWidth * pixelRatio) || canvas.height !== Math.round(displayHeight * pixelRatio)) {
+    canvas.width = Math.round(displayWidth * pixelRatio);
+    canvas.height = Math.round(displayHeight * pixelRatio);
+  }
+  context.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+  context.clearRect(0, 0, displayWidth, displayHeight);
   context.fillStyle = "#fff";
-  context.fillRect(0, 0, canvas.width, canvas.height);
+  context.fillRect(0, 0, displayWidth, displayHeight);
   const points = series.flatMap((entry) => entry.points);
   if (!points.length) {
     context.fillStyle = "#68717a";
@@ -508,18 +516,25 @@ function drawTelemetryChart(series) {
   const maxX = Math.max(...points.map((point) => point.time));
   const minY = Math.min(...points.map((point) => point.value));
   const maxY = Math.max(...points.map((point) => point.value));
-  const xScale = (value) => left + ((value - minX) / Math.max(1, maxX - minX)) * (canvas.width - left - right);
-  const yScale = (value) => top + (1 - (value - minY) / Math.max(1e-12, maxY - minY)) * (canvas.height - top - bottom);
+  const xScale = (value) => left + ((value - minX) / Math.max(1, maxX - minX)) * (displayWidth - left - right);
+  const yScale = (value) => top + (1 - (value - minY) / Math.max(1e-12, maxY - minY)) * (displayHeight - top - bottom);
   context.strokeStyle = "#9ba5ae";
-  context.beginPath(); context.moveTo(left, top); context.lineTo(left, canvas.height - bottom); context.lineTo(canvas.width - right, canvas.height - bottom); context.stroke();
+  context.beginPath(); context.moveTo(left, top); context.lineTo(left, displayHeight - bottom); context.lineTo(displayWidth - right, displayHeight - bottom); context.stroke();
   context.fillStyle = "#4f5962"; context.font = "11px Segoe UI";
-  context.fillText(maxY.toPrecision(5), 5, top + 4); context.fillText(minY.toPrecision(5), 5, canvas.height - bottom + 4);
-  context.fillText(new Date(minX).toLocaleString(), left, canvas.height - 22);
-  const endLabel = new Date(maxX).toLocaleString(); context.fillText(endLabel, Math.max(left, canvas.width - right - context.measureText(endLabel).width), canvas.height - 22);
+  context.fillText(maxY.toPrecision(5), 5, top + 4); context.fillText(minY.toPrecision(5), 5, displayHeight - bottom + 4);
+  context.fillText(new Date(minX).toLocaleString(), left, displayHeight - 22);
+  const endLabel = new Date(maxX).toLocaleString(); context.fillText(endLabel, Math.max(left, displayWidth - right - context.measureText(endLabel).width), displayHeight - 22);
   const colours = ["#0878be", "#df3e43", "#218b52", "#8d55b5", "#c77700"];
   series.forEach((entry, index) => {
+    const intervals = entry.points.slice(1).map((point, pointIndex) => point.time - entry.points[pointIndex].time).filter((value) => value > 0).sort((a, b) => a - b);
+    const typicalInterval = intervals.length ? intervals[Math.floor(intervals.length / 2)] : 0;
+    const gapThreshold = typicalInterval ? typicalInterval * 5 : Number.POSITIVE_INFINITY;
     context.strokeStyle = colours[index % colours.length]; context.lineWidth = 1.5; context.beginPath();
-    entry.points.forEach((point, pointIndex) => { const x = xScale(point.time), y = yScale(point.value); if (pointIndex === 0) context.moveTo(x, y); else context.lineTo(x, y); }); context.stroke();
+    entry.points.forEach((point, pointIndex) => {
+      const x = xScale(point.time), y = yScale(point.value);
+      const previous = entry.points[pointIndex - 1];
+      if (pointIndex === 0 || (previous && point.time - previous.time > gapThreshold)) context.moveTo(x, y); else context.lineTo(x, y);
+    }); context.stroke();
     context.fillStyle = colours[index % colours.length]; context.fillRect(left + index * 135, 12, 10, 3); context.fillText(`${entry.name}${entry.unit ? ` (${entry.unit})` : ""}`, left + 14 + index * 135, 17);
   });
 }
@@ -568,7 +583,7 @@ async function loadTelemetryRange() {
   summary.textContent = `Loading ${streams.length} selected stream${streams.length === 1 ? "" : "s"} and events…`;
   const telemetry = await mapWithConcurrency(streams, 3, async (stream) => {
     const response = await apiRequest({ pathAndQuery: `/api/let-csm-telemetry-data-api/v1/devices/${encodeURIComponent(deviceId)}/metrics/${encodeURIComponent(stream.metric)}/data?from=${encodeURIComponent(range.from)}&to=${encodeURIComponent(range.to)}` });
-    const points = Object.entries(response?.records || {}).map(([timestamp, value]) => ({ time: Date.parse(timestamp), value: Number(value) })).filter((point) => Number.isFinite(point.time) && Number.isFinite(point.value));
+    const points = Object.entries(response?.records || {}).map(([timestamp, value]) => ({ time: Date.parse(timestamp), value: Number(value) })).filter((point) => Number.isFinite(point.time) && Number.isFinite(point.value)).sort((a, b) => a.time - b.time);
     return { ...stream, points };
   });
   let events = [];
@@ -1361,7 +1376,7 @@ function downloadTraceJson() {
   const blob = new Blob([JSON.stringify(importedEnvelope, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.eln-light-v0.7.7.1.json`; anchor.click();
+  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.eln-light-v0.7.7.2.json`; anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
@@ -1412,6 +1427,7 @@ if (globalThis.ELNLightMockBridge) {
   officeReady = true;
   document.title = `ELN Light for ${officeHost}`;
   document.querySelector(".eyebrow").textContent = `ELN LIGHT · ${officeHost.toUpperCase()} LOCAL VERIFICATION`;
+  document.getElementById("demo-banner").hidden = false;
   connectBridge();
 } else if (globalThis.Office?.onReady) {
   Office.onReady((info) => {
