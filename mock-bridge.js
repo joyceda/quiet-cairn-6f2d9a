@@ -1,6 +1,6 @@
 /**
  * ELN Light Office - Local browser verification bridge
- * Version: 0.7.6.5
+ * Version: 0.7.6.6
  * Created: 2026-08-02
  *
  * Activated only by ?mock=onenote, ?mock=word or ?mock=excel on localhost. It never calls
@@ -28,6 +28,7 @@
   };
   const snapshotFolder = { assetId: "10000000-0000-4000-8000-000000000001", name: "Analytical Data Viewer : Trace captures", type: "FOLDER", parentPath: "Personal / Data Storage" };
   const snapshotImage = { assetId: "10000000-0000-4000-8000-000000000002", assetVersion: 1, name: "TLS_Atlas_2026-7-2-12_1_1_685.png", type: "FILE:PNG", size: 68, parentAssetId: snapshotFolder.assetId, parentPath: "Personal / Data Storage / Analytical Data Viewer : Trace captures", lastModified: 1785702711000, permissions: ["read", "export"] };
+  const snapshotPdf = { assetId: "10000000-0000-4000-8000-000000000003", assetVersion: 1, name: "Atlas_report.pdf", type: "FILE:PDF", size: 4096, parentAssetId: snapshotFolder.assetId, parentPath: "Personal / Data Storage / Analytical Data Viewer : Trace captures", lastModified: 1785702700000, permissions: ["read", "export"] };
 
   const branch = (label, path, offset, metadata) => ({
     branchId: label,
@@ -45,7 +46,7 @@
     branch("E0T0S1", ["CONTOUR.SPC", "Experiment 1", "IR", "E0T0S1"], 3, { analyst: "DJ", sampleId: "QC-43", acquisition: { scans: 32 } })
   ];
   const envelope = {
-    schemaVersion: "0.7.6.5",
+    schemaVersion: "0.7.6.6",
     captureType: "instrument-file-import",
     captureId: "00000000-0000-4000-8000-000000000070",
     asset: { ...asset, id: asset.assetId, version: asset.assetVersion },
@@ -73,14 +74,16 @@
     mode,
     record,
     async handle(message) {
-      if (message?.type === "ELN_LIGHT_DIRECT_PING") return { ok: true, version: "0.7.6.5-mock", transport: "local-fixture" };
-      if (message?.type === "ELN_LIGHT_GET_TRANSFER_STATUS") return { ok: true, version: "0.7.6.5-mock", transferStatus };
+      if (message?.type === "ELN_LIGHT_DIRECT_PING") return { ok: true, version: "0.7.6.6-mock", transport: "local-fixture" };
+      if (message?.type === "ELN_LIGHT_GET_TRANSFER_STATUS") return { ok: true, version: "0.7.6.6-mock", transferStatus };
       if (message?.type === "ELN_LIGHT_API_REQUEST") {
         const pathAndQuery = message.request?.pathAndQuery || "";
         const payload = /\/externaljs\/v1\/assets\/paginatedList$/i.test(pathAndQuery)
-          ? { assetList: [snapshotImage] }
+          ? { assetList: [snapshotImage, snapshotPdf] }
           : /[?&]q=Analytical%20Data%20Viewer%20%3A%20Trace%20captures(?:&|$)/i.test(pathAndQuery)
-            ? { assetList: [snapshotFolder] }
+            ? { assetList: [] }
+          : /[?&]q=%2A(?:png|pdf)%2A(?:&|$)/i.test(pathAndQuery)
+            ? { assetList: [snapshotImage] }
           : /[?&]q=TLS_Atlas_/i.test(pathAndQuery)
             ? { assetList: [] }
           : /[?&]q=(?:png|jpg|jpeg|gif|webp|bmp|svg|tif|tiff)(?:&|$)/i.test(pathAndQuery)
@@ -96,21 +99,21 @@
       if (message?.type === "ELN_LIGHT_UPLOAD_ASSET_VERSION" && message.confirmWrite === true) {
         asset.assetVersion += 1;
         transferStatus = { state: "completed", stage: "completed", updatedAt: new Date().toISOString(), assetId: asset.assetId, fileName: message.upload.fileName, byteLength: 3, assetVersion: asset.assetVersion, message: `Connect created asset version ${asset.assetVersion}.` };
-        return { ok: true, version: "0.7.6.5-mock", uploadResult: { assetId: asset.assetId, assetVersion: asset.assetVersion, fileName: message.upload.fileName, byteLength: 3 }, transferStatus };
+        return { ok: true, version: "0.7.6.6-mock", uploadResult: { assetId: asset.assetId, assetVersion: asset.assetVersion, fileName: message.upload.fileName, byteLength: 3 }, transferStatus };
       }
       if (message?.type === "ELN_LIGHT_MULTIPART_INIT_VERSION" && message.confirmWrite === true) {
         mockMultipart = { transferId: crypto.randomUUID(), fileName: message.upload.fileName, byteLength: message.upload.byteLength };
         transferStatus = { state: "working", stage: "uploading-parts", updatedAt: new Date().toISOString(), assetId: asset.assetId, fileName: mockMultipart.fileName, byteLength: mockMultipart.byteLength, transferMode: "multipart", uploadedParts: 0, totalParts: 1, uploadedBytes: 0, message: "Mock multipart upload initialized." };
-        return { ok: true, version: "0.7.6.5-mock", multipart: { transferId: mockMultipart.transferId, partSize: 8 * 1024 * 1024, totalParts: 1, byteLength: mockMultipart.byteLength }, transferStatus };
+        return { ok: true, version: "0.7.6.6-mock", multipart: { transferId: mockMultipart.transferId, partSize: 8 * 1024 * 1024, totalParts: 1, byteLength: mockMultipart.byteLength }, transferStatus };
       }
       if (message?.type === "ELN_LIGHT_MULTIPART_UPLOAD_PART" && mockMultipart?.transferId === message.part.transferId) {
         transferStatus = { ...transferStatus, uploadedParts: 1, uploadedBytes: mockMultipart.byteLength, message: "Uploaded 1 of 1 mock multipart parts." };
-        return { ok: true, version: "0.7.6.5-mock", partResult: { partNumber: 1, byteLength: mockMultipart.byteLength, uploadedParts: 1, totalParts: 1 }, transferStatus };
+        return { ok: true, version: "0.7.6.6-mock", partResult: { partNumber: 1, byteLength: mockMultipart.byteLength, uploadedParts: 1, totalParts: 1 }, transferStatus };
       }
       if (message?.type === "ELN_LIGHT_MULTIPART_COMPLETE_VERSION" && mockMultipart?.transferId === message.multipart.transferId) {
         asset.assetVersion += 1;
         transferStatus = { ...transferStatus, state: "completed", stage: "completed", assetVersion: asset.assetVersion, message: `Connect created asset version ${asset.assetVersion} from 1 multipart part.` };
-        const result = { ok: true, version: "0.7.6.5-mock", uploadResult: { assetId: asset.assetId, assetVersion: asset.assetVersion, fileName: mockMultipart.fileName, byteLength: mockMultipart.byteLength, transferMode: "multipart", partCount: 1 }, transferStatus };
+        const result = { ok: true, version: "0.7.6.6-mock", uploadResult: { assetId: asset.assetId, assetVersion: asset.assetVersion, fileName: mockMultipart.fileName, byteLength: mockMultipart.byteLength, transferMode: "multipart", partCount: 1 }, transferStatus };
         mockMultipart = null;
         return result;
       }

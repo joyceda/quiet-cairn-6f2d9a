@@ -1,6 +1,6 @@
 /**
  * ELN Light OneNote - Pure asset and scientific-data model
- * Version: 0.7.6.5
+ * Version: 0.7.6.6
  * Created: 2026-08-01
  *
  * Contains deterministic UI decisions that can be tested without Office or

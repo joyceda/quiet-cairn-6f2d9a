@@ -1,6 +1,6 @@
 /**
  * ELN Light Office - Search, Viewer handoff, and scientific import controller
- * Version: 0.7.6.5
+ * Version: 0.7.6.6
  * Created: 2026-08-01
  *
  * Uses Chrome external messaging with the page-independent extension service
@@ -34,6 +34,7 @@ const MAX_SNAPSHOT_FOLDERS = 4;
 let importedEnvelope = null;
 let selectedTraceBranchIndex = -1;
 let snapshotFolderCache = null;
+let snapshotDiscoverySeedRows = [];
 let lastExcelTraceInsertion = null;
 let toastTimer = null;
 let writeConfirmationResolver = null;
@@ -246,6 +247,22 @@ function observedNativeViewUrl(asset) {
     } catch { /* Search responses do not always include a native view URL. */ }
   }
   return null;
+}
+
+async function openNativePreview(asset, trigger) {
+  const originalLabel = trigger.textContent;
+  trigger.disabled = true;
+  trigger.textContent = "Finding preview…";
+  try {
+    let nativeViewUrl = observedNativeViewUrl(asset);
+    if (!nativeViewUrl && asset?.assetId) {
+      const completeAsset = await apiRequest({ pathAndQuery: `/dhap/dmsvc/api/externaljs/v1/assets/${encodeURIComponent(asset.assetId)}` });
+      nativeViewUrl = observedNativeViewUrl(completeAsset);
+    }
+    if (!nativeViewUrl) throw new Error("Connect did not return a native preview link for this asset. Download the original instead.");
+    openExternal(nativeViewUrl);
+  } catch (error) { showToast(String(error.message || error)); }
+  finally { trigger.disabled = false; trigger.textContent = originalLabel; }
 }
 
 function openExternal(url) {
@@ -627,7 +644,11 @@ function renderAssetCard(asset) {
     const imageButton = button("Load image", () => loadImageAsset(asset, card, actions, imageButton));
     actions.append(imageButton);
   }
-  if (nativeViewUrl) actions.append(button("View online", () => openExternal(nativeViewUrl), true));
+  if (Model.isImageAsset(asset) || Model.isPdfAsset(asset)) {
+    const previewButton = button("Preview in Connect", () => openNativePreview(asset, previewButton), true);
+    previewButton.title = nativeViewUrl ? "Open Connect's native preview and annotation view." : "Load complete asset metadata, then open Connect's native preview.";
+    actions.append(previewButton);
+  }
   const downloadLabel = Model.isPdfAsset(asset) ? "Download PDF" : "Download original";
   const downloadButton = button(downloadLabel, () => downloadOriginalAsset(asset, downloadButton), true);
   actions.append(downloadButton);
@@ -716,10 +737,19 @@ async function loadDirectSnapshotAssets(onProgress = () => {}) {
   if (!snapshotFolderCache) {
     onProgress("Finding folder…");
     const folderSearch = await apiRequest({ pathAndQuery: `/dhap-search/api/v1/search?q=${encodeURIComponent(SNAPSHOT_FOLDER_NAME)}&count=100` });
-    snapshotFolderCache = assetRows(folderSearch)
-      .filter((asset) => String(asset.type || "").toUpperCase() === "FOLDER" && String(asset.name || "").trim() === SNAPSHOT_FOLDER_NAME)
-      .slice(0, MAX_SNAPSHOT_FOLDERS)
-      .map((asset) => ({ assetId: asset.assetId, name: asset.name }));
+    snapshotDiscoverySeedRows = assetRows(folderSearch);
+    snapshotFolderCache = snapshotFoldersFromRows(snapshotDiscoverySeedRows);
+
+    // Folder entities are not consistently returned by global search. An
+    // older indexed snapshot still exposes its parent folder ID and visible
+    // path, allowing the newly created contents to be listed directly.
+    for (const hint of ["*png*", "*pdf*"]) {
+      if (snapshotFolderCache.length) break;
+      onProgress("Finding folders from existing snapshots…");
+      const hintSearch = await apiRequest({ pathAndQuery: `/dhap-search/api/v1/search?q=${encodeURIComponent(hint)}&count=1000` });
+      snapshotDiscoverySeedRows.push(...assetRows(hintSearch));
+      snapshotFolderCache = snapshotFoldersFromRows(snapshotDiscoverySeedRows);
+    }
   }
   const rows = [];
   for (let index = 0; index < snapshotFolderCache.length; index += 1) {
@@ -733,6 +763,25 @@ async function loadDirectSnapshotAssets(onProgress = () => {}) {
     rows.push(...assetRows(listing));
   }
   return rows;
+}
+
+function snapshotFoldersFromRows(rows) {
+  const folders = new Map();
+  const expectedName = SNAPSHOT_FOLDER_NAME.toLowerCase();
+  for (const asset of Array.isArray(rows) ? rows : []) {
+    const type = String(asset?.type || "").toUpperCase();
+    const name = String(asset?.name || "").trim();
+    if (type === "FOLDER" && name === SNAPSHOT_FOLDER_NAME && asset.assetId) {
+      folders.set(asset.assetId, { assetId: asset.assetId, name: SNAPSHOT_FOLDER_NAME, source: "folder-entity" });
+      continue;
+    }
+    const parentName = String(asset?.parentName || asset?.parentAssetName || asset?.folderName || "").trim().toLowerCase();
+    const location = Model.assetLocation(asset).toLowerCase();
+    if (asset?.parentAssetId && (parentName === expectedName || location.includes(expectedName))) {
+      folders.set(asset.parentAssetId, { assetId: asset.parentAssetId, name: SNAPSHOT_FOLDER_NAME, source: "indexed-parent" });
+    }
+  }
+  return [...folders.values()].slice(0, MAX_SNAPSHOT_FOLDERS);
 }
 
 async function showAccessibleSnapshots() {
@@ -854,7 +903,7 @@ function excelMetadataRows() {
 async function insertTraceData() {
   try {
     if (officeHost === "Excel") { lastExcelTraceInsertion = await insertExcelRows(excelTraceRows()); showToast("Selected trace data inserted into Excel."); return; }
-    await setSelectedData(traceDataHtml(), Office.CoercionType.Html); showToast("Selected trace data inserted into OneNote.");
+    await setSelectedData(traceDataHtml(), Office.CoercionType.Html); showToast(`Selected trace data inserted into ${officeHost || "Office"}.`);
   }
   catch (error) { showToast(String(error.message || error)); }
 }
@@ -896,7 +945,7 @@ async function insertTraceChart() {
     }
     const base64 = document.getElementById("trace-preview").toDataURL("image/png").split(",", 2)[1];
     await setSelectedData(base64, Office.CoercionType.Image);
-    showToast("Selected trace plot inserted into OneNote.");
+    showToast(`Selected trace plot inserted into ${officeHost || "Office"}.`);
   } catch (error) { showToast(String(error.message || error)); }
 }
 
@@ -905,7 +954,7 @@ function downloadTraceJson() {
   const blob = new Blob([JSON.stringify(importedEnvelope, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.eln-light-v0.7.6.5.json`; anchor.click();
+  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.eln-light-v0.7.6.6.json`; anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
