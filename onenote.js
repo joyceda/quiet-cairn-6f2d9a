@@ -1,6 +1,6 @@
 /**
  * Thermo Fisher Connect Office - Search, Viewer handoff, and scientific import controller
- * Version: 0.8.0.3
+ * Version: 0.8.0.4
  * Created: 2026-08-01
  *
  * Uses Chrome external messaging with the page-independent extension service
@@ -616,6 +616,25 @@ async function loadAllInstruments() {
   let cursor = null;
   let pageCount = 0;
   try {
+    // Connect's Instrument Center obtains the complete accessible collection
+    // in one request. Prefer that native route so tiles appear as quickly as
+    // they do in Connect; retain the paginated Device Connect route below as
+    // a compatibility fallback for accounts where collections is unavailable.
+    try {
+      const collection = await apiRequest({ pathAndQuery: "/api/dccollections/v1/user/devices" });
+      const collectionRows = appendInstrumentRows(instrumentRows(collection));
+      if (collectionRows.length) {
+        renderInstrumentPage();
+        progress.textContent = `${currentInstrumentRows.length} instrument${currentInstrumentRows.length === 1 ? "" : "s"} loaded · retrieving statuses…`;
+        await hydrateInstrumentStatuses(collectionRows);
+        renderInstrumentPage();
+        progress.textContent = `${currentInstrumentRows.length} accessible instrument${currentInstrumentRows.length === 1 ? "" : "s"} loaded with current status.`;
+        instrumentListLoaded = true;
+        return;
+      }
+    } catch {
+      progress.textContent = "Connect's instrument collection was unavailable; trying the compatibility list…";
+    }
     do {
       const response = await fetchInstrumentPage(cursor);
       pageCount += 1;
