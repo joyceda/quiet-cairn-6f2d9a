@@ -1,6 +1,6 @@
 /**
  * Thermo Fisher Connect Office - Search, Viewer handoff, and scientific import controller
- * Version: 0.8.0.0
+ * Version: 0.8.0.2
  * Created: 2026-08-01
  *
  * Uses Chrome external messaging with the page-independent extension service
@@ -826,7 +826,7 @@ function exportTelemetryCsv() {
     const safeName = instrumentName(selectedTelemetryInstrument).replace(/[^a-z0-9._-]+/gi, "-");
     const anchor = document.createElement("a");
     anchor.href = url;
-    anchor.download = `${safeName}-telemetry-events-${telemetryHistory.range.from.slice(0, 10)}-to-${telemetryHistory.range.to.slice(0, 10)}-v0.8.0.0.csv`;
+    anchor.download = `${safeName}-telemetry-events-${telemetryHistory.range.from.slice(0, 10)}-to-${telemetryHistory.range.to.slice(0, 10)}-v0.8.0.2.csv`;
     anchor.click();
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   } catch (error) { showToast(String(error.message || error)); }
@@ -1761,7 +1761,7 @@ function downloadTraceJson() {
   const blob = new Blob([JSON.stringify(importedEnvelope, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.thermo-fisher-connect-v0.8.0.0.json`; anchor.click();
+  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.thermo-fisher-connect-v0.8.0.2.json`; anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
@@ -1847,7 +1847,7 @@ if (globalThis.ELNLightMockBridge) {
   officeHost = globalThis.ELNLightMockBridge.mode === "excel" ? "Excel" : globalThis.ELNLightMockBridge.mode === "word" ? "Word" : "OneNote";
   officeReady = true;
   document.title = `Thermo Fisher Connect for ${officeHost}`;
-  document.querySelector(".eyebrow").textContent = `THERMO FISHER CONNECT · ${officeHost.toUpperCase()} LOCAL VERIFICATION`;
+  document.querySelector(".eyebrow").textContent = `THERMO FISHER CONNECT FOR ${officeHost.toUpperCase()} · LOCAL VERIFICATION`;
   document.getElementById("demo-banner").hidden = false;
   connectBridge();
 } else if (globalThis.Office?.onReady) {
@@ -1861,7 +1861,7 @@ if (globalThis.ELNLightMockBridge) {
           : null;
     officeReady = officeHost !== null;
     document.title = `Thermo Fisher Connect for ${officeHost || "Office"}`;
-    document.querySelector(".eyebrow").textContent = `THERMO FISHER CONNECT · ${officeHost ? `${officeHost.toUpperCase()} ONLINE` : "OFFICE BROWSER PREVIEW"}`;
+    document.querySelector(".eyebrow").textContent = officeHost ? `THERMO FISHER CONNECT FOR ${officeHost.toUpperCase()}` : "THERMO FISHER CONNECT · OFFICE BROWSER PREVIEW";
     connectBridge();
   });
 } else connectBridge();
