@@ -1,6 +1,6 @@
 /**
  * ELN Light Office - Search, Viewer handoff, and scientific import controller
- * Version: 0.7.7.2
+ * Version: 0.7.7.3
  * Created: 2026-08-01
  *
  * Uses Chrome external messaging with the page-independent extension service
@@ -12,6 +12,7 @@
 const Model = globalThis.ELNLightOneNoteModel;
 const bridgeIndicator = document.getElementById("bridge-indicator");
 const bridgeStatus = document.getElementById("bridge-status");
+const connectSignInButton = document.getElementById("connect-sign-in");
 const extensionIdInput = document.getElementById("extension-id");
 const searchQuery = document.getElementById("search-query");
 const resultsElement = document.getElementById("results");
@@ -143,6 +144,25 @@ function sendExtensionMessage(message) {
   });
 }
 
+function setConnectLoginRequired(message = "Sign in to Connect, then return here and select Reconnect.") {
+  connectSignInButton.hidden = false;
+  bridgeIndicator.className = "indicator error";
+  bridgeStatus.textContent = message;
+}
+
+function setConnectLoginAvailable() {
+  connectSignInButton.hidden = true;
+}
+
+async function openConnectLogin() {
+  try {
+    await sendExtensionMessage({ type: "ELN_LIGHT_OPEN_CONNECT_LOGIN" });
+    bridgeStatus.textContent = "Connect opened in a new tab. Sign in there, then return and select Reconnect.";
+  } catch (error) {
+    showToast(String(error.message || error));
+  }
+}
+
 function textToBase64(value) {
   const bytes = new TextEncoder().encode(value);
   let binary = "";
@@ -229,7 +249,19 @@ async function apiRequest({ method = "GET", pathAndQuery, body = null }) {
   const result = await sendExtensionMessage({ type: "ELN_LIGHT_API_REQUEST", request: { method, pathAndQuery, headers, bodyBase64 } });
   const response = result.proxyResponse;
   const responseText = base64ToText(response?.bodyBase64);
+  const finalPath = String(response?.finalPath || "");
+  const finalOrigin = String(response?.finalOrigin || "");
+  const contentType = String(response?.headers?.["content-type"] || "");
+  const redirectedToLogin = response?.redirected && (finalOrigin !== "https://apps.thermofisher.com" || /\/(?:login|auth|identity|oidc)(?:\/|$)/i.test(finalPath));
+  const apiReturnedHtml = /text\/html/i.test(contentType);
+  if (response?.status === 401 || redirectedToLogin || apiReturnedHtml) {
+    setConnectLoginRequired();
+    const error = new Error("Connect sign-in is required.");
+    error.code = "CONNECT_LOGIN_REQUIRED";
+    throw error;
+  }
   if (!response || response.status < 200 || response.status >= 300) throw new Error(`Thermo Fisher returned HTTP ${response?.status || "unknown"}.`);
+  setConnectLoginAvailable();
   try { return JSON.parse(responseText); } catch { throw new Error("Thermo Fisher returned a non-JSON response."); }
 }
 
@@ -1376,11 +1408,12 @@ function downloadTraceJson() {
   const blob = new Blob([JSON.stringify(importedEnvelope, null, 2)], { type: "application/json" });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement("a");
-  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.eln-light-v0.7.7.2.json`; anchor.click();
+  anchor.href = url; anchor.download = `${String(importedEnvelope.asset?.name || "instrument-file").replace(/[^a-z0-9._-]+/gi, "-")}.eln-light-v0.7.7.3.json`; anchor.click();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 document.getElementById("reconnect").addEventListener("click", connectBridge);
+connectSignInButton.addEventListener("click", openConnectLogin);
 document.getElementById("refresh-transfer-status").addEventListener("click", () => refreshTransferStatus().catch((error) => showToast(String(error.message || error))));
 document.getElementById("search-form").addEventListener("submit", searchAllAccessibleAssets);
 document.getElementById("clear-search").addEventListener("click", clearSearch);
