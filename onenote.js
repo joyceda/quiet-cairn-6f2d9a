@@ -1,6 +1,6 @@
 /**
  * Thermo Fisher Connect Office - Search, Viewer handoff, and scientific import controller
- * Version: 0.8.0.5
+ * Version: 0.8.0.6
  * Created: 2026-08-01
  *
  * Uses Chrome external messaging with the page-independent extension service
@@ -35,6 +35,8 @@ const uploadFolderStatus = document.getElementById("upload-folder-status");
 const uploadNewFileButton = document.getElementById("upload-new-file");
 let officeReady = false;
 let officeHost = null;
+let awaitingConnectLogin = false;
+let loginCheckInFlight = false;
 let currentSearchAssets = [];
 let filteredAssets = [];
 let currentPage = 1;
@@ -156,20 +158,22 @@ function sendExtensionMessage(message) {
   });
 }
 
-function setConnectLoginRequired(message = "Sign in to Connect, then return here and select Reconnect.") {
+function setConnectLoginRequired(message = "Complete sign-in in the new Connect tab, then return here. This pane will check automatically.") {
+  awaitingConnectLogin = true;
   connectSignInButton.hidden = false;
   bridgeIndicator.className = "indicator error";
   bridgeStatus.textContent = message;
 }
 
 function setConnectLoginAvailable() {
+  awaitingConnectLogin = false;
   connectSignInButton.hidden = true;
 }
 
 async function openConnectLogin() {
   try {
     await sendExtensionMessage({ type: "ELN_LIGHT_OPEN_CONNECT_LOGIN" });
-    bridgeStatus.textContent = "Connect opened in a new tab. Sign in there, then return and select Reconnect.";
+    bridgeStatus.textContent = "Complete sign-in in the new Connect tab, then return here. This pane will check automatically.";
   } catch (error) {
     showToast(String(error.message || error));
   }
@@ -979,6 +983,21 @@ async function connectBridge() {
   } catch (error) {
     bridgeIndicator.className = "indicator error";
     bridgeStatus.textContent = String(error.message || error);
+  }
+}
+
+async function checkConnectLogin() {
+  if (!awaitingConnectLogin || loginCheckInFlight) return;
+  loginCheckInFlight = true;
+  bridgeStatus.textContent = "Checking the Connect sign-in…";
+  try {
+    await apiRequest({ pathAndQuery: "/dhap/dmsvc/api/quota/v2/usage" });
+    bridgeIndicator.className = "indicator connected";
+    bridgeStatus.textContent = "Connected to Thermo Fisher Connect.";
+  } catch {
+    setConnectLoginRequired("Sign-in is not available yet. Finish in the Connect tab, then select Check again.");
+  } finally {
+    loginCheckInFlight = false;
   }
 }
 
@@ -1857,7 +1876,7 @@ function downloadTraceJson() {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-document.getElementById("reconnect").addEventListener("click", connectBridge);
+document.getElementById("reconnect").addEventListener("click", () => awaitingConnectLogin ? checkConnectLogin() : connectBridge());
 connectSignInButton.addEventListener("click", openConnectLogin);
 document.getElementById("refresh-transfer-status").addEventListener("click", () => refreshTransferStatus().catch((error) => showToast(String(error.message || error))));
 document.getElementById("load-upload-folders").addEventListener("click", () => {
@@ -1930,6 +1949,9 @@ if (globalThis.ResizeObserver) {
     telemetryResizeFrame = requestAnimationFrame(() => drawTelemetryChart(telemetryHistory.series));
   }).observe(telemetryPanel);
 }
+
+window.addEventListener("focus", () => { if (awaitingConnectLogin) checkConnectLogin(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && awaitingConnectLogin) checkConnectLogin(); });
 
 if (globalThis.ELNLightMockBridge) {
   officeHost = globalThis.ELNLightMockBridge.mode === "excel" ? "Excel" : globalThis.ELNLightMockBridge.mode === "word" ? "Word" : "OneNote";
